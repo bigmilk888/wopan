@@ -1,0 +1,20 @@
+﻿name = "wopan-worker"
+main = "src/index.ts"
+compatibility_date = "2026-07-07"
+
+[vars]
+# Worker 自身访问令牌请使用 secret 或本地 .dev.vars 配置。
+
+# 联通云盘默认接口，来自 wopan-sdk-go。上传域名默认通过 GetZoneInfo 动态发现；WOPAN_ZONE_URL 等于内置默认值时不会阻止动态发现。
+WOPAN_BASE_URL = "https://panservice.mail.wo.cn"
+WOPAN_ZONE_URL = "https://tjupload.pan.wo.cn"
+
+# 0 = 个人空间，1 = 家庭空间。家庭空间需要同时配置 WOPAN_FAMILY_ID。
+WOPAN_SPACE_TYPE = "0"
+WOPAN_FAMILY_ID = ""
+
+# 生产环境不要把云盘 token 写在这里，使用：
+# wrangler secret put APP_TOKEN
+# wrangler secret put WOPAN_ACCESS_TOKEN
+# wrangler secret put WOPAN_REFRESH_TOKEN
+
