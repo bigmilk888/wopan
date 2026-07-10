@@ -127,10 +127,12 @@ class WopanClient {
   }
 
   async shareFile(fileIds: string[], fileFolderIds: string[], days: number): Promise<JsonValue> {
+    const permanent = days <= 0;
     const param: JsonObject = {
       fileIds: fileIds.join(","),
       fileFolderIds: fileFolderIds.join(","),
-      days,
+      days: permanent ? 36500 : days,
+      shareType: permanent ? "1" : "0",
       clientId: CLIENT_ID,
       familyId: await this.resolveFamilyId(),
     };
@@ -601,7 +603,50 @@ function indexHtml(): string {
     button.danger { border-color: #b91c1c; color: #b91c1c; }
     button:disabled { opacity: .55; cursor: wait; }
     .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
-    .path { font-size: 13px; color: #536273; margin-left: auto; }
+    .toolbar-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
+    .path { font-size: 13px; color: #536273; display: flex; align-items: center; flex-wrap: wrap; min-width: 0; }
+    .crumb { color: #166534; cursor: pointer; text-decoration: none; white-space: nowrap; }
+    .crumb:hover { text-decoration: underline; }
+    .crumb.current { color: #18202a; cursor: default; font-weight: 600; }
+    .crumb.current:hover { text-decoration: none; }
+    .sep { color: #b6c0cc; margin: 0 4px; }
+    .col-check { width: 38px; text-align: center; }
+    td.col-check, th.col-check { text-align: center; vertical-align: middle; }
+    .bulk-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; padding: 8px 12px; background: #eef6f0; border: 1px solid #cfe3d5; border-radius: 6px; flex-wrap: wrap; }
+    .actions { position: relative; }
+    .more-menu { position: absolute; right: 0; top: 36px; background: #fff; border: 1px solid #d9e0e8; border-radius: 6px; box-shadow: 0 6px 16px rgba(0,0,0,.14); z-index: 20; min-width: 100px; overflow: hidden; }
+    .more-menu button { display: block; width: 100%; height: 34px; border: 0; border-radius: 0; text-align: left; background: #fff; padding: 0 14px; }
+    .more-menu button:hover { background: #f1f5f9; }
+    .more-menu button.danger { color: #b91c1c; }
+    .share-menu { position: absolute; right: 0; top: 36px; background: #fff; border: 1px solid #d9e0e8; border-radius: 6px; box-shadow: 0 6px 16px rgba(0,0,0,.14); z-index: 20; min-width: 110px; overflow: hidden; }
+    .share-menu button { display: block; width: 100%; height: 34px; border: 0; border-radius: 0; text-align: left; background: #fff; padding: 0 14px; }
+    .share-menu button:hover { background: #f1f5f9; }
+    .share-menu button.active { background: #eef6f0; color: #166534; font-weight: 600; }
+    .picker-mask { position: fixed; inset: 0; background: rgba(15,23,42,.55); display: flex; align-items: center; justify-content: center; z-index: 200; padding: 24px; }
+    .picker-box { background: #fff; border-radius: 10px; width: min(560px, 100%); max-height: 80vh; display: flex; flex-direction: column; overflow: hidden; }
+    .picker-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid #edf1f5; font-weight: 600; }
+    .picker-path { padding: 8px 16px; font-size: 12px; color: #536273; display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
+    .picker-path .crumb { color: #166534; cursor: pointer; text-decoration: none; }
+    .picker-path .crumb:hover { text-decoration: underline; }
+    .picker-path .crumb.current { color: #18202a; cursor: default; font-weight: 600; }
+    .picker-path .crumb.current:hover { text-decoration: none; }
+    .picker-path .sep { color: #b6c0cc; margin: 0 4px; }
+    .picker-actions { padding: 8px 16px; border-bottom: 1px solid #edf1f5; display: flex; gap: 8px; }
+    .picker-list { padding: 8px 16px; overflow: auto; flex: 1; min-height: 120px; }
+    .picker-row { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 6px; cursor: pointer; }
+    .picker-row:hover { background: #f6fbf7; }
+    .picker-row .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .picker-empty { color: #6b7785; font-size: 13px; padding: 12px 0; }
+    a.abtn { display: inline-flex; align-items: center; height: 34px; padding: 0 12px; border: 1px solid #9aa8b7; border-radius: 6px; background: #ffffff; color: #18202a; text-decoration: none; cursor: pointer; font-size: 14px; }
+    a.abtn:hover { background: #f1f5f9; }
+    tr.row-file { cursor: pointer; }
+    tr.row-dir { cursor: pointer; }
+    .preview-mask { position: fixed; inset: 0; background: rgba(15,23,42,.55); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 24px; }
+    .preview-box { background: #fff; border-radius: 10px; width: min(960px, 100%); max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; }
+    .preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #edf1f5; }
+    .preview-body { padding: 16px; overflow: auto; flex: 1; }
+    .preview-body img, .preview-body video { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; border-radius: 6px; }
+    .preview-body pre { white-space: pre-wrap; word-break: break-all; font-size: 13px; line-height: 1.7; margin: 0; }
     table { width: 100%; border-collapse: collapse; background: #ffffff; border: 1px solid #d9e0e8; }
     th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #edf1f5; font-size: 14px; }
     th { background: #f8fafc; color: #536273; font-weight: 600; }
@@ -615,7 +660,7 @@ function indexHtml(): string {
     .error { color: #b91c1c; }
     .ok { color: #166534; }
     .row { display: flex; gap: 8px; align-items: center; }
-    @media (max-width: 760px) { main { grid-template-columns: 1fr; } aside { border-right: 0; border-bottom: 1px solid #d9e0e8; } .path { width: 100%; margin-left: 0; } th:nth-child(2), td:nth-child(2) { display: none; } }
+    @media (max-width: 760px) { main { grid-template-columns: 1fr; } aside { border-right: 0; border-bottom: 1px solid #d9e0e8; } .toolbar-actions { width: 100%; margin-left: 0; } .path { width: 100%; } }
   </style>
 </head>
 <body>
@@ -634,18 +679,52 @@ function indexHtml(): string {
   </aside>
   <section>
     <div class="toolbar">
-      <button id="backBtn">返回</button>
-      <button id="reloadBtn">刷新</button>
-      <button id="mkdirToolbarBtn">新建文件夹</button>
-      <button id="detailBtn">详情</button>
-      <span id="pathText" class="path">根目录</span>
+      <span id="pathText" class="path"></span>
+      <span class="toolbar-actions">
+        <button id="backBtn">返回</button>
+        <button id="reloadBtn">刷新</button>
+        <button id="mkdirToolbarBtn">新建文件夹</button>
+        <button id="detailBtn">详情</button>
+      </span>
+    </div>
+    <div id="bulkBar" class="bulk-bar" style="display:none">
+      <span id="bulkCount" class="muted"></span>
+      <button id="bulkMove">批量移动</button>
+      <button id="bulkCopy">批量复制</button>
+      <button id="bulkDelete" class="danger">批量删除</button>
+      <button id="bulkClear">取消选择</button>
     </div>
     <table>
-      <thead><tr><th>名称</th><th>大小</th><th>时间</th><th style="text-align:right">操作</th></tr></thead>
-      <tbody id="fileRows"><tr><td colspan="4" class="muted">加载中</td></tr></tbody>
+      <thead><tr><th class="col-check"><input type="checkbox" id="selectAll"></th><th>名称</th><th>大小</th><th>时间</th><th style="text-align:right">操作</th></tr></thead>
+      <tbody id="fileRows"><tr><td colspan="5" class="muted">加载中</td></tr></tbody>
     </table>
   </section>
 </main>
+<div id="previewMask" class="preview-mask" style="display:none">
+  <div class="preview-box">
+    <div class="preview-head">
+      <span id="previewName" class="file-name"></span>
+      <div class="row">
+        <a id="previewDownload" class="abtn" rel="noreferrer" target="_blank">下载</a>
+        <button id="previewClose" class="abtn">关闭</button>
+      </div>
+    </div>
+    <div id="previewBody" class="preview-body"></div>
+  </div>
+</div>
+<div id="pickerMask" class="picker-mask" style="display:none">
+  <div class="picker-box">
+    <div class="picker-head">
+      <span id="pickerTitle">选择目标文件夹</span>
+      <button id="pickerClose" class="abtn">关闭</button>
+    </div>
+    <div class="picker-path" id="pickerPath"></div>
+    <div class="picker-actions">
+      <button id="pickerSelectHere" class="primary">选择当前目录</button>
+    </div>
+    <div class="picker-list" id="pickerList"></div>
+  </div>
+</div>
 <script>
 const state = { stack: [{ id: '0', name: '根目录' }], files: [] };
 const $ = (id) => document.getElementById(id);
@@ -663,6 +742,64 @@ $('backBtn').onclick = () => { if (state.stack.length > 1) { state.stack.pop(); 
 $('mkdirBtn').onclick = async () => { const name = $('mkdirName').value.trim(); if (!name) return; try { await api('/api/mkdir?parentId=' + currentId() + '&name=' + encodeURIComponent(name), { method: 'POST' }); $('mkdirName').value = ''; setStatus('创建成功', 'ok'); } catch (e) { setStatus(e.message, 'error'); } await load(); };
 $('mkdirToolbarBtn').onclick = async () => { const name = prompt('请输入文件夹名称'); if (!name) return; try { await api('/api/mkdir?parentId=' + currentId() + '&name=' + encodeURIComponent(name), { method: 'POST' }); setStatus('创建成功', 'ok'); } catch (e) { setStatus(e.message, 'error'); } await load(); };
 $('detailBtn').onclick = async () => { try { const data = await api('/api/detail'); setStatus('存储空间详情：\n' + JSON.stringify(data, null, 2), 'ok'); } catch (e) { setStatus(e.message, 'error'); } };
+
+// 面包屑跳转
+$('pathText').addEventListener('click', (e) => {
+  const crumb = e.target.closest('.crumb');
+  if (!crumb || crumb.classList.contains('current')) return;
+  const idx = Number(crumb.dataset.idx);
+  if (idx >= 0 && idx < state.stack.length - 1) {
+    state.stack = state.stack.slice(0, idx + 1);
+    load();
+  }
+});
+// 点击空白关闭“更多”/“分享”菜单
+document.addEventListener('click', () => {
+  document.querySelectorAll('.more-menu').forEach(m => m.style.display = 'none');
+  document.querySelectorAll('.share-menu').forEach(m => m.style.display = 'none');
+});
+// 全选
+$('selectAll').onclick = () => {
+  const checked = $('selectAll').checked;
+  document.querySelectorAll('.rowcheck').forEach(cb => cb.checked = checked);
+  updateBulkBar();
+};
+function selectedItems() {
+  return Array.from(document.querySelectorAll('.rowcheck:checked')).map(cb => ({
+    id: cb.dataset.id, type: Number(cb.dataset.type), name: cb.dataset.name,
+  }));
+}
+function updateBulkBar() {
+  const sel = selectedItems();
+  const bar = $('bulkBar');
+  if (sel.length === 0) { bar.style.display = 'none'; return; }
+  bar.style.display = 'flex';
+  $('bulkCount').textContent = '已选择 ' + sel.length + ' 项';
+}
+$('bulkClear').onclick = () => {
+  document.querySelectorAll('.rowcheck').forEach(cb => cb.checked = false);
+  $('selectAll').checked = false;
+  updateBulkBar();
+};
+$('bulkDelete').onclick = async () => {
+  const sel = selectedItems();
+  if (!sel.length) return;
+  if (!confirm('确定删除选中的 ' + sel.length + ' 项？')) { updateBulkBar(); return; }
+  setBusy(true);
+  try {
+    for (const it of sel) {
+      await api('/api/delete?fid=' + encodeURIComponent(it.id) + '&type=' + it.type, { method: 'POST' });
+    }
+    setStatus('删除成功', 'ok');
+  } catch (err) { setStatus(err.message, 'error'); }
+  finally { setBusy(false); }
+  await load();
+};
+$('bulkMove').onclick = () => { const sel = selectedItems(); if (sel.length) openFolderPicker('move', sel); };
+$('bulkCopy').onclick = () => { const sel = selectedItems(); if (sel.length) openFolderPicker('copy', sel); };
+$('previewClose').onclick = closePreview;
+$('previewMask').addEventListener('click', (e) => { if (e.target === $('previewMask')) closePreview(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePreview(); });
 $('uploadBtn').onclick = async () => {
   const files = Array.from($('fileInput').files || []);
   if (!files.length) return setStatus('请选择文件', 'error');
@@ -722,7 +859,10 @@ function token() { return $('token').value.trim() || localStorage.getItem('appTo
 async function api(path, init = {}) { const headers = new Headers(init.headers || {}); headers.set('Authorization', 'Bearer ' + token()); const res = await fetch(path, { ...init, headers }); if (!res.ok) { let msg = await res.text(); try { msg = JSON.parse(msg).error || msg; } catch (_) {} throw new Error(msg); } const ct = res.headers.get('Content-Type') || ''; return ct.includes('application/json') ? res.json() : res; }
 async function load() { setBusy(true); setStatus(''); try { const data = await api('/api/list?parentId=' + currentId()); state.files = data.files || []; render(); } catch (e) { setStatus(e.message, 'error'); } finally { setBusy(false); } }
 function render() {
-  $('pathText').textContent = state.stack.map(x => x.name).join(' / ');
+  $('pathText').innerHTML = state.stack.map((x, i) =>
+    (i > 0 ? '<span class="sep">/</span>' : '') +
+    '<a class="crumb' + (i === state.stack.length - 1 ? ' current' : '') + '" data-idx="' + i + '">' + escapeHtml(x.name) + '</a>'
+  ).join('');
   $('backBtn').disabled = state.stack.length <= 1;
   const rows = state.files.map(f => {
     const isDir = Number(f.type) === 0;
@@ -734,29 +874,62 @@ function render() {
     const icon = iconForFile(f, isDir);
     const iconHtml = '<img class="file-icon" src="' + icon + '" alt="">';
     const nameHtml = '<span class="name">' + iconHtml + '<span class="file-name">' + escapeHtml(name) + '</span></span>';
-    const open = isDir
-      ? '<button data-open="' + id + '">打开</button>'
-      : '<a target="_blank" rel="noreferrer" href="/api/view?fid=' + encodeURIComponent(fid) + '&name=' + encodeURIComponent(name) + '" data-link>查看</a> <a rel="noreferrer" href="/api/download?fid=' + encodeURIComponent(fid) + '&name=' + encodeURIComponent(name) + '" data-link>下载</a>';
-    const actions =
-      '<button data-act="rename" data-id="' + id + '" data-type="' + (isDir ? 0 : 1) + '">重命名</button>' +
-      '<button data-act="move" data-id="' + id + '" data-type="' + (isDir ? 0 : 1) + '">移动</button>' +
-      '<button data-act="copy" data-id="' + id + '" data-type="' + (isDir ? 0 : 1) + '">复制</button>' +
-      '<button data-act="share" data-id="' + id + '" data-type="' + (isDir ? 0 : 1) + '">分享</button>' +
-      '<button class="danger" data-act="delete" data-id="' + id + '" data-type="' + (isDir ? 0 : 1) + '">删除</button>';
-    return '<tr><td>' + nameHtml + '</td><td>' + size + '</td><td>' + escapeHtml(time) + '</td><td><div class="actions">' + open + actions + '</div></td></tr>';
+    const check = '<input type="checkbox" class="rowcheck" data-id="' + escapeHtml(id) + '" data-type="' + (isDir ? 0 : 1) + '" data-name="' + escapeHtml(name) + '">';
+    let actionsHtml;
+    if (isDir) {
+      actionsHtml =
+        '<button data-open="' + escapeHtml(id) + '">打开</button>' +
+        shareMenu(id, 0) +
+        moreMenu(id, 0);
+    } else {
+      actionsHtml =
+        '<button class="abtn" data-preview data-fid="' + escapeHtml(fid) + '" data-name="' + escapeHtml(name) + '" data-type="1">预览</button>' +
+        '<a class="abtn" rel="noreferrer" href="/api/download?fid=' + encodeURIComponent(fid) + '&name=' + encodeURIComponent(name) + '" data-link>下载</a>' +
+        shareMenu(id, 1) +
+        moreMenu(id, 1);
+    }
+    return '<tr class="' + (isDir ? 'row-dir' : 'row-file') + '" data-id="' + escapeHtml(id) + '" data-type="' + (isDir ? 0 : 1) + '"><td class="col-check">' + check + '</td><td>' + nameHtml + '</td><td>' + size + '</td><td>' + escapeHtml(time) + '</td><td><div class="actions">' + actionsHtml + '</div></td></tr>';
   }).join('');
-$('fileRows').innerHTML = rows || '<tr><td colspan="4" class="muted">空目录</td></tr>';
+  $('fileRows').innerHTML = rows || '<tr><td colspan="5" class="muted">空目录</td></tr>';
+
   document.querySelectorAll('[data-open]').forEach(btn => btn.onclick = () => {
     const file = state.files.find(f => (f.id || f.fid) === btn.dataset.open);
     state.stack.push({ id: btn.dataset.open, name: file?.name || btn.dataset.open });
-$('saveToken').onclick = () => { localStorage.setItem('appToken', $('token').value.trim()); setStatus('已保存', 'ok'); load(); };
-if ($('token').value.trim()) load();
+    load();
   });
   document.querySelectorAll('[data-link]').forEach(a => a.onclick = (event) => {
     event.preventDefault();
     window.open(a.href + '&auth=' + encodeURIComponent(token()), '_blank', 'noreferrer');
   });
-  document.querySelectorAll('[data-act]').forEach(btn => btn.onclick = async () => {
+  document.querySelectorAll('[data-more]').forEach(btn => btn.onclick = (e) => {
+    e.stopPropagation();
+    const menu = btn.parentElement.querySelector('.more-menu');
+    const willOpen = menu.style.display !== 'block';
+    document.querySelectorAll('.more-menu').forEach(m => m.style.display = 'none');
+    menu.style.display = willOpen ? 'block' : 'none';
+  });
+  document.querySelectorAll('[data-share]').forEach(btn => btn.onclick = (e) => {
+    e.stopPropagation();
+    const menu = btn.parentElement.querySelector('.share-menu');
+    const willOpen = menu.style.display !== 'block';
+    document.querySelectorAll('.share-menu').forEach(m => m.style.display = 'none');
+    menu.style.display = willOpen ? 'block' : 'none';
+  });
+  document.querySelectorAll('[data-share-day]').forEach(btn => btn.onclick = async (e) => {
+    e.stopPropagation();
+    const days = Number(btn.dataset.shareDay);
+    const wrap = btn.closest('.share-menu');
+    const shareBtn = wrap.parentElement.querySelector('[data-share]');
+    const id = shareBtn.dataset.id;
+    const type = Number(shareBtn.dataset.type);
+    document.querySelectorAll('.share-menu').forEach(m => m.style.display = 'none');
+    try {
+      const data = await api('/api/share?fid=' + encodeURIComponent(id) + '&type=' + type + '&days=' + days, { method: 'POST' });
+      setStatus('分享成功：\n' + JSON.stringify(data, null, 2), 'ok');
+    } catch (err) { setStatus(err.message, 'error'); }
+  });
+  document.querySelectorAll('[data-act]').forEach(btn => btn.onclick = async (e) => {
+    e.stopPropagation();
     const act = btn.dataset.act;
     const id = btn.dataset.id;
     const type = Number(btn.dataset.type);
@@ -770,25 +943,150 @@ if ($('token').value.trim()) load();
         if (!confirm('确定删除？')) return;
         await api('/api/delete?fid=' + encodeURIComponent(id) + '&type=' + type, { method: 'POST' });
         setStatus('删除成功', 'ok');
-      } else if (act === 'share') {
-        const days = prompt('分享有效期（天，默认99999）', '99999');
-        if (days === null) return;
-        const data = await api('/api/share?fid=' + encodeURIComponent(id) + '&type=' + type + '&days=' + encodeURIComponent(days), { method: 'POST' });
-        setStatus('分享成功：\n' + JSON.stringify(data, null, 2), 'ok');
-        return;
       } else if (act === 'move' || act === 'copy') {
-        const target = prompt('目标目录 ID（默认为当前目录 ' + currentId() + '）', currentId());
-        if (target === null) return;
-        const path = act === 'move' ? '/api/move' : '/api/copy';
-        await api(path + '?fid=' + encodeURIComponent(id) + '&type=' + type + '&targetDirId=' + encodeURIComponent(target || currentId()), { method: 'POST' });
-        setStatus((act === 'move' ? '移动' : '复制') + '成功', 'ok');
+        openFolderPicker(act, [{ id, type }]);
       }
       await load();
-    } catch (e) {
-      setStatus(e.message, 'error');
+    } catch (err) {
+      setStatus(err.message, 'error');
     }
   });
+  document.querySelectorAll('[data-preview]').forEach(btn => btn.onclick = (e) => {
+    e.stopPropagation();
+    openPreview(btn.dataset.fid, btn.dataset.name, Number(btn.dataset.type));
+  });
+  document.querySelectorAll('#fileRows tr').forEach(tr => tr.onclick = (e) => {
+    if (e.target.closest('.col-check') || e.target.closest('.actions')) return;
+    const id = tr.dataset.id;
+    const type = Number(tr.dataset.type);
+    const f = state.files.find(x => (x.id || x.fid) === id);
+    if (!f) return;
+    if (type === 0) {
+      state.stack.push({ id, name: f.name || id });
+      load();
+    } else {
+      openPreview(f.fid || id, f.name || id, type);
+    }
+  });
+  document.querySelectorAll('.rowcheck').forEach(cb => cb.onchange = updateBulkBar);
+  $('selectAll').checked = false;
+  updateBulkBar();
 }
+function moreMenu(id, type) {
+  return '<button data-more="1" data-id="' + escapeHtml(id) + '" data-type="' + type + '">更多</button>' +
+    '<div class="more-menu" style="display:none">' +
+    '<button data-act="rename" data-id="' + escapeHtml(id) + '" data-type="' + type + '">重命名</button>' +
+    '<button data-act="move" data-id="' + escapeHtml(id) + '" data-type="' + type + '">移动</button>' +
+    '<button data-act="copy" data-id="' + escapeHtml(id) + '" data-type="' + type + '">复制</button>' +
+    '<button class="danger" data-act="delete" data-id="' + escapeHtml(id) + '" data-type="' + type + '">删除</button>' +
+    '</div>';
+}
+function shareMenu(id, type) {
+  return '<button data-share="1" data-id="' + escapeHtml(id) + '" data-type="' + type + '">分享</button>' +
+    '<div class="share-menu" style="display:none">' +
+    '<button class="active" data-share-day="1">1 天</button>' +
+    '<button data-share-day="7">7 天</button>' +
+    '<button data-share-day="30">30 天</button>' +
+    '<button data-share-day="0">永久</button>' +
+    '</div>';
+}
+const IMG_EXT = ['jpg','jpeg','png','gif','webp','bmp','svg','heic','avif','tiff','tif','ico'];
+const VID_EXT = ['mp4','mkv','mov','avi','flv','webm','m4v','wmv','mpeg','mpg','ogv','m3u8','ts','rmvb','rm','3gp'];
+const TXT_EXT = ['txt','md','csv','log','json','xml','html','htm','text','yml','yaml','ini','conf','bat','sh'];
+function openPreview(fid, name, type) {
+  if (Number(type) === 0) return;
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  const safeName = escapeHtml(name);
+  const viewUrl = '/api/view?fid=' + encodeURIComponent(fid) + '&name=' + encodeURIComponent(name) + '&auth=' + encodeURIComponent(token());
+  const downloadUrl = '/api/download?fid=' + encodeURIComponent(fid) + '&name=' + encodeURIComponent(name) + '&auth=' + encodeURIComponent(token());
+  $('previewName').textContent = name;
+  $('previewDownload').href = downloadUrl;
+  const body = $('previewBody');
+  if (IMG_EXT.includes(ext)) {
+    body.innerHTML = '<img src="' + viewUrl + '" alt="' + safeName + '">';
+  } else if (VID_EXT.includes(ext)) {
+    body.innerHTML = '<video src="' + viewUrl + '" controls autoplay></video>';
+  } else if (TXT_EXT.includes(ext)) {
+    body.innerHTML = '<div class="muted">加载中…</div>';
+    fetch(viewUrl).then(r => r.text()).then(t => { body.innerHTML = '<pre>' + escapeHtml(t) + '</pre>'; })
+      .catch(e => { body.innerHTML = '<div class="error">预览失败：' + escapeHtml(e.message) + '</div>'; });
+  } else {
+    body.innerHTML = '<div class="muted">暂不支持预览该文件类型（' + (ext ? escapeHtml(ext) : '未知') + '），请点击右上角“下载”保存到本地查看。</div>';
+  }
+  $('previewMask').style.display = 'flex';
+}
+function closePreview() { $('previewMask').style.display = 'none'; $('previewBody').innerHTML = ''; }
+const picker = { stack: [], items: [], action: 'move', ids: [], busy: false };
+function pickerCurrent() { return picker.stack[picker.stack.length - 1]; }
+function openFolderPicker(action, items) {
+  picker.stack = [{ id: '0', name: '根目录' }];
+  picker.action = action;
+  picker.ids = items;
+  picker.busy = false;
+  $('pickerTitle').textContent = (action === 'move' ? '移动到' : '复制到') + ' - 选择目标文件夹';
+  $('pickerMask').style.display = 'flex';
+  pickerLoad();
+}
+function renderPickerPath() {
+  $('pickerPath').innerHTML = picker.stack.map((x, i) =>
+    (i > 0 ? '<span class="sep">/</span>' : '') +
+    '<a class="crumb' + (i === picker.stack.length - 1 ? ' current' : '') + '" data-idx="' + i + '">' + escapeHtml(x.name) + '</a>'
+  ).join('');
+  $('pickerPath').querySelectorAll('.crumb').forEach((c) => {
+    c.onclick = () => {
+      const idx = Number(c.dataset.idx);
+      if (idx < picker.stack.length - 1) { picker.stack = picker.stack.slice(0, idx + 1); pickerLoad(); }
+    };
+  });
+}
+function renderPicker() {
+  const rows = picker.items.map((f) => {
+    const id = f.id || f.fid;
+    const name = f.name || id;
+    return '<div class="picker-row" data-id="' + escapeHtml(id) + '"><img class="file-icon" src="' + FILE_ICONS.folder + '" alt=""><span class="name">' + escapeHtml(name) + '</span><span class="muted">进入 ›</span></div>';
+  }).join('');
+  $('pickerList').innerHTML = rows || '<div class="picker-empty">此目录没有子文件夹</div>';
+  $('pickerList').querySelectorAll('.picker-row').forEach((r) => {
+    r.onclick = () => {
+      picker.stack.push({ id: r.dataset.id, name: r.querySelector('.name').textContent });
+      pickerLoad();
+    };
+  });
+}
+async function pickerLoad() {
+  const id = pickerCurrent().id;
+  $('pickerList').innerHTML = '<div class="picker-empty">加载中…</div>';
+  renderPickerPath();
+  try {
+    const data = await api('/api/list?parentId=' + id);
+    picker.items = (data.files || []).filter((f) => Number(f.type) === 0);
+    renderPicker();
+  } catch (e) {
+    $('pickerList').innerHTML = '<div class="picker-empty error">' + escapeHtml(e.message) + '</div>';
+  }
+}
+async function pickerConfirm() {
+  if (picker.busy) return;
+  const target = pickerCurrent();
+  picker.busy = true;
+  $('pickerMask').style.display = 'none';
+  await doMoveCopy(picker.action, picker.ids, target.id, target.name);
+}
+async function doMoveCopy(action, items, targetId, targetName) {
+  setBusy(true);
+  try {
+    for (const it of items) {
+      const path = action === 'move' ? '/api/move' : '/api/copy';
+      await api(path + '?fid=' + encodeURIComponent(it.id) + '&type=' + it.type + '&targetDirId=' + encodeURIComponent(targetId), { method: 'POST' });
+    }
+    setStatus((action === 'move' ? '移动' : '复制') + '成功，目标：' + targetName, 'ok');
+  } catch (err) { setStatus(err.message, 'error'); }
+  finally { setBusy(false); }
+  await load();
+}
+$('pickerClose').onclick = () => { $('pickerMask').style.display = 'none'; };
+$('pickerSelectHere').onclick = pickerConfirm;
+$('pickerMask').addEventListener('click', (e) => { if (e.target === $('pickerMask')) $('pickerMask').style.display = 'none'; });
 function iconForFile(file, isDir) {
   if (isDir) return FILE_ICONS.folder;
   const name = String(file.name || '').toLowerCase();
@@ -813,6 +1111,7 @@ function formatTime(value) {
   return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
 }
 function escapeHtml(v) { return String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+$('saveToken').onclick = () => { localStorage.setItem('appToken', $('token').value.trim()); setStatus('已保存', 'ok'); load(); };
 if ($('token').value.trim()) load();
 </script>
 </body>
