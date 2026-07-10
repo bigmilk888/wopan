@@ -37,6 +37,7 @@ class WopanClient {
   private refreshToken?: string;
   private readonly spaceType: string;
   private readonly familyId: string;
+  private defaultFamilyId?: string;
 
   constructor(private readonly env: Env) {
     this.baseUrl = (env.WOPAN_BASE_URL || BASE_URL).replace(/\/+$/, "");
@@ -67,12 +68,81 @@ class WopanClient {
   async mkdir(parentDirectoryId: string, directoryName: string): Promise<JsonValue> {
     const param: JsonObject = {
       spaceType: this.spaceType,
-      familyId: this.familyId,
+      familyId: await this.resolveFamilyId(),
       parentDirectoryId,
       directoryName,
       clientId: CLIENT_ID,
     };
     return this.requestWoHome("CreateDirectory", param);
+  }
+
+  async renameFileOrDirectory(id: string, name: string, type: number): Promise<JsonValue> {
+    const fileTypeVal = type === 0 ? "0" : fileType(name);
+    const param: JsonObject = {
+      spaceType: this.spaceType,
+      type,
+      fileType: fileTypeVal,
+      id,
+      name,
+      clientId: CLIENT_ID,
+      familyId: await this.resolveFamilyId(),
+    };
+    return this.requestWoHome("RenameFileOrDirectory", param);
+  }
+
+  async deleteFile(dirList: string[], fileList: string[]): Promise<JsonValue> {
+    const param: JsonObject = {
+      spaceType: this.spaceType,
+      vipLevel: "0",
+      dirList,
+      fileList,
+      clientId: CLIENT_ID,
+      familyId: await this.resolveFamilyId(),
+    };
+    return this.requestWoHome("DeleteFile", param);
+  }
+
+  async moveFile(targetDirId: string, dirList: string[], fileList: string[]): Promise<JsonValue> {
+    return this.moveOrCopy("MoveFile", targetDirId, dirList, fileList);
+  }
+
+  async copyFile(targetDirId: string, dirList: string[], fileList: string[]): Promise<JsonValue> {
+    return this.moveOrCopy("CopyFile", targetDirId, dirList, fileList);
+  }
+
+  private async moveOrCopy(key: string, targetDirId: string, dirList: string[], fileList: string[]): Promise<JsonValue> {
+    const familyId = await this.resolveFamilyId();
+    const param: JsonObject = {
+      targetDirId,
+      sourceType: this.spaceType,
+      targetType: this.spaceType,
+      dirList,
+      fileList,
+      secret: false,
+      clientId: CLIENT_ID,
+      fromFamilyId: familyId,
+      familyId,
+    };
+    return this.requestWoHome(key, param);
+  }
+
+  async shareFile(fileIds: string[], fileFolderIds: string[], days: number): Promise<JsonValue> {
+    const param: JsonObject = {
+      fileIds: fileIds.join(","),
+      fileFolderIds: fileFolderIds.join(","),
+      days,
+      clientId: CLIENT_ID,
+      familyId: await this.resolveFamilyId(),
+    };
+    return this.requestWoHome("ShareFile", param);
+  }
+
+  async appQueryUser(): Promise<JsonValue> {
+    return this.requestApiUser("AppQueryUser", { accessToken: this.accessToken });
+  }
+
+  async queryCloudUsageInfo(phone: string): Promise<JsonValue> {
+    return this.requestWoHome("QueryCloudUsageInfo", { phoneNum: phone, clientId: CLIENT_ID });
   }
 
   async getDownloadUrl(fid: string): Promise<string> {
@@ -268,8 +338,21 @@ class WopanClient {
     }
 
     const data = rsp.DATA;
-    if (typeof data === "string") return JSON.parse(await decryptParam(this.accessToken, data)) as JsonValue;
+    if (typeof data === "string") {
+      if (data.length === 0) return null;
+      return JSON.parse(await decryptParam(this.accessToken, data)) as JsonValue;
+    }
     return data ?? null;
+  }
+
+  private async resolveFamilyId(): Promise<string> {
+    if (this.spaceType === "1") return this.familyId;
+    if (this.defaultFamilyId === undefined) {
+      const data = (await this.requestWoHome("FamilyUserCurrentEncode", { clientId: CLIENT_ID })) as JsonObject;
+      const homeId = (data.defaultHomeId as number) ?? (data.defaultHomeId as string) ?? "";
+      this.defaultFamilyId = String(homeId);
+    }
+    return this.defaultFamilyId;
   }
 
   private async requestApiUser(key: string, param: JsonObject): Promise<JsonValue> {
@@ -373,6 +456,53 @@ export default {
         return json(await client.mkdir(required(url, "parentId"), required(url, "name")));
       }
 
+      if (request.method === "POST" && url.pathname === "/api/rename") {
+        const type = intParam(url, "type", 1);
+        return json(await client.renameFileOrDirectory(required(url, "fid"), required(url, "name"), type));
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/delete") {
+        const { dirList, fileList } = splitIds(required(url, "fid"), intParam(url, "type", 1));
+        return json(await client.deleteFile(dirList, fileList));
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/move") {
+        const { dirList, fileList } = splitIds(required(url, "fid"), intParam(url, "type", 1));
+        return json(await client.moveFile(required(url, "targetDirId"), dirList, fileList));
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/copy") {
+        const { dirList, fileList } = splitIds(required(url, "fid"), intParam(url, "type", 1));
+        return json(await client.copyFile(required(url, "targetDirId"), dirList, fileList));
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/share") {
+        const type = intParam(url, "type", 1);
+        const days = intParam(url, "days", 99999);
+        const ids = required(url, "fid").split(",").filter(Boolean);
+        const fileIds = type === 1 ? ids : [];
+        const fileFolderIds = type === 0 ? ids : [];
+        return json(await client.shareFile(fileIds, fileFolderIds, days));
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/detail") {
+        const user = (await client.appQueryUser()) as JsonObject;
+        const phone = pickString(user, ["userId"]) || "";
+        const usage = (await client.queryCloudUsageInfo(phone)) as JsonObject;
+        const usageInfo = (usage.usageInfo as JsonObject) || ({} as JsonObject);
+        return json({
+          phone,
+          totalSize: Number(usageInfo.byteTotalSize || 0),
+          usedSize: Number(usageInfo.byteUsedSize || 0),
+          imageSize: Number(usageInfo.imageSize || 0),
+          videoSize: Number(usageInfo.videoSize || 0),
+          audioSize: Number(usageInfo.audioSize || 0),
+          otherSize: Number(usageInfo.otherSize || 0),
+          vipLevel: pickString(usage, ["vipLevel"]) || "",
+          expireTime: pickString(usage, ["expireTime"]) || "",
+        });
+      }
+
       if (request.method === "POST" && url.pathname === "/api/refresh") {
         return json(await client.refreshAccessToken());
       }
@@ -415,13 +545,18 @@ function required(url: URL, key: string): string {
   if (!value) throw new HttpError(400, `missing query parameter ${key}`);
   return value;
 }
-
 function intParam(url: URL, key: string, fallback: number): number {
   const raw = url.searchParams.get(key);
   if (!raw) return fallback;
   const value = Number(raw);
   if (!Number.isInteger(value) || value < 0) throw new HttpError(400, `invalid query parameter ${key}`);
   return value;
+}
+
+function splitIds(fidParam: string, type: number): { dirList: string[]; fileList: string[] } {
+  const ids = fidParam.split(",").map((s) => s.trim()).filter(Boolean);
+  if (!ids.length) throw new HttpError(400, "missing fid");
+  return type === 0 ? { dirList: ids, fileList: [] } : { dirList: [], fileList: ids };
 }
 
 function json(data: unknown, status = 200): Response {
@@ -490,17 +625,19 @@ function indexHtml(): string {
     <label for="token">访问 Token</label>
     <input id="token" type="password" autocomplete="off" placeholder="APP_TOKEN">
     <div class="row" style="margin-top:10px"><button id="saveToken" class="primary">保存</button><button id="refreshToken">刷新云盘 Token</button></div>
-    <label for="mkdirName">新建目录</label>
-    <div class="row"><input id="mkdirName" placeholder="目录名"><button id="mkdirBtn">创建</button></div>
     <label for="fileInput">上传文件</label>
     <input id="fileInput" type="file" multiple>
     <button id="uploadBtn" class="primary" style="width:100%;margin-top:8px">上传到当前目录</button>
+    <label for="mkdirName">新建文件夹</label>
+    <div class="row"><input id="mkdirName" type="text" placeholder="文件夹名称"><button id="mkdirBtn" class="primary">创建</button></div>
     <div id="status" class="status"></div>
   </aside>
   <section>
     <div class="toolbar">
       <button id="backBtn">返回</button>
       <button id="reloadBtn">刷新</button>
+      <button id="mkdirToolbarBtn">新建文件夹</button>
+      <button id="detailBtn">详情</button>
       <span id="pathText" class="path">根目录</span>
     </div>
     <table>
@@ -521,10 +658,11 @@ const FILE_ICONS = {
   file: 'data:image/png;base64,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KlddddVVV1111f83VK666qqrrrrqqv9vqFx11VVXXXXVVf/fULnqqquuuuqqq/6/oXLVVVddddVVV/1/Q+Wqq6666qqrrvr/hspVV1111VVXXfX/DZWrrrrqqquuuur/GypXXXXVVVddddX/N1Suuuqqq6666qr/b6hcddVVV1111VX/31C56qoXzc3AO3DVVVddddX/BVSuuupF88rAj3LVVVddddX/BVSuuuqqq6666qr/b6hcddVVV1111VX/31C56qqrrrrqqqv+v6Fy1VVXXXXVVVf9f0Plqquuuuqqq676/4bKVVddddVVV131/w2Vq6666qqrrrrq/xsqV1111VVXXXXV/zdUrrrqqquuuuqq/2+oXPV/0chVV1111f9PA1e9KKhc9X/R3Vx11VVX/f90F1e9KKhc9X/R07nqqquu+v/HwK1c9aIguOr/ol/gqquuuur/nz8FznLVi4Lgqv+LbgX+lKuuuuqq/19+lKteVIir/q96HeA3ueqqq676/+FO4JHAEVe9KChc9X/VrcCjgJfgqquuuur/NgPvCfw9V72oCK76v+z9gD/nqquuuur/ts8Gfoar/jUIrvq/bAm8LvAzXHXVVVf939OATwY+l6v+tShc9X/dAPwYcC/wCsAmV1111VX/+/0h8M7Aj3DVvwXiqv9PtoC3At4KeHHgZmCLq6666qr/+e4F7gJ+B/hp4He46t8DcdVVV1111VVX/X9D5aqrrrrqqquu+v+GylVXXXXVVVdd9f8Nlauuuuqqq6666v8bKlddddVVV1111f83VK666qqrrrrqqv9vqFx11VVXXXXVVf/fULnqqquuuuqqq/6/oXLVVVddddVVV/1/Q+Wqq6666qqrrvr/hspVV1111VVXXfX/DZWrrrrqqquuuur/GypXXXXVVVddddX/N1Suuuqqq6666qr/b6hcddVVV1111VX/31C56qqrrrrqqqv+v6Fy1VVXXXXVVVf9f0Plqquuuuqqq676/4bKVVddddVVV131/w2Vq6666qqrrrrq/xsqV1111VVXXXXV/zdUrrrqqquuuuqq/2+oXHXVVVddddVV/99Queqqq6666qqr/r+hctVVV1111VVX/X9D5aqrrrrqqquu+v+GylVXXXXVVVdd9f8Nlauuuuqqq6666v8bKlddddVVV1111f83VK666qqrrrrqqv9vqFx11VVXXXXVVf/fULnqqquuuuqqq/6/4R8BWf/P95BPRYIAAAAASUVORK5CYII='
 };
 $('token').value = localStorage.getItem('appToken') || '';
-$('saveToken').onclick = () => { localStorage.setItem('appToken', $('token').value.trim()); setStatus('已保存', 'ok'); load(); };
 $('reloadBtn').onclick = () => load();
 $('backBtn').onclick = () => { if (state.stack.length > 1) { state.stack.pop(); load(); } };
-$('mkdirBtn').onclick = async () => { const name = $('mkdirName').value.trim(); if (!name) return; await api('/api/mkdir?parentId=' + currentId() + '&name=' + encodeURIComponent(name), { method: 'POST' }); $('mkdirName').value = ''; await load(); };
+$('mkdirBtn').onclick = async () => { const name = $('mkdirName').value.trim(); if (!name) return; try { await api('/api/mkdir?parentId=' + currentId() + '&name=' + encodeURIComponent(name), { method: 'POST' }); $('mkdirName').value = ''; setStatus('创建成功', 'ok'); } catch (e) { setStatus(e.message, 'error'); } await load(); };
+$('mkdirToolbarBtn').onclick = async () => { const name = prompt('请输入文件夹名称'); if (!name) return; try { await api('/api/mkdir?parentId=' + currentId() + '&name=' + encodeURIComponent(name), { method: 'POST' }); setStatus('创建成功', 'ok'); } catch (e) { setStatus(e.message, 'error'); } await load(); };
+$('detailBtn').onclick = async () => { try { const data = await api('/api/detail'); setStatus('存储空间详情：\n' + JSON.stringify(data, null, 2), 'ok'); } catch (e) { setStatus(e.message, 'error'); } };
 $('uploadBtn').onclick = async () => {
   const files = Array.from($('fileInput').files || []);
   if (!files.length) return setStatus('请选择文件', 'error');
@@ -599,17 +737,56 @@ function render() {
     const open = isDir
       ? '<button data-open="' + id + '">打开</button>'
       : '<a target="_blank" rel="noreferrer" href="/api/view?fid=' + encodeURIComponent(fid) + '&name=' + encodeURIComponent(name) + '" data-link>查看</a> <a rel="noreferrer" href="/api/download?fid=' + encodeURIComponent(fid) + '&name=' + encodeURIComponent(name) + '" data-link>下载</a>';
-    return '<tr><td>' + nameHtml + '</td><td>' + size + '</td><td>' + escapeHtml(time) + '</td><td><div class="actions">' + open + '</div></td></tr>';
+    const actions =
+      '<button data-act="rename" data-id="' + id + '" data-type="' + (isDir ? 0 : 1) + '">重命名</button>' +
+      '<button data-act="move" data-id="' + id + '" data-type="' + (isDir ? 0 : 1) + '">移动</button>' +
+      '<button data-act="copy" data-id="' + id + '" data-type="' + (isDir ? 0 : 1) + '">复制</button>' +
+      '<button data-act="share" data-id="' + id + '" data-type="' + (isDir ? 0 : 1) + '">分享</button>' +
+      '<button class="danger" data-act="delete" data-id="' + id + '" data-type="' + (isDir ? 0 : 1) + '">删除</button>';
+    return '<tr><td>' + nameHtml + '</td><td>' + size + '</td><td>' + escapeHtml(time) + '</td><td><div class="actions">' + open + actions + '</div></td></tr>';
   }).join('');
 $('fileRows').innerHTML = rows || '<tr><td colspan="4" class="muted">空目录</td></tr>';
   document.querySelectorAll('[data-open]').forEach(btn => btn.onclick = () => {
     const file = state.files.find(f => (f.id || f.fid) === btn.dataset.open);
     state.stack.push({ id: btn.dataset.open, name: file?.name || btn.dataset.open });
-    load();
+$('saveToken').onclick = () => { localStorage.setItem('appToken', $('token').value.trim()); setStatus('已保存', 'ok'); load(); };
+if ($('token').value.trim()) load();
   });
   document.querySelectorAll('[data-link]').forEach(a => a.onclick = (event) => {
     event.preventDefault();
     window.open(a.href + '&auth=' + encodeURIComponent(token()), '_blank', 'noreferrer');
+  });
+  document.querySelectorAll('[data-act]').forEach(btn => btn.onclick = async () => {
+    const act = btn.dataset.act;
+    const id = btn.dataset.id;
+    const type = Number(btn.dataset.type);
+    try {
+      if (act === 'rename') {
+        const name = prompt('请输入新名称', state.files.find(f => (f.id || f.fid) === id)?.name || '');
+        if (!name) return;
+        await api('/api/rename?fid=' + encodeURIComponent(id) + '&type=' + type + '&name=' + encodeURIComponent(name), { method: 'POST' });
+        setStatus('重命名成功', 'ok');
+      } else if (act === 'delete') {
+        if (!confirm('确定删除？')) return;
+        await api('/api/delete?fid=' + encodeURIComponent(id) + '&type=' + type, { method: 'POST' });
+        setStatus('删除成功', 'ok');
+      } else if (act === 'share') {
+        const days = prompt('分享有效期（天，默认99999）', '99999');
+        if (days === null) return;
+        const data = await api('/api/share?fid=' + encodeURIComponent(id) + '&type=' + type + '&days=' + encodeURIComponent(days), { method: 'POST' });
+        setStatus('分享成功：\n' + JSON.stringify(data, null, 2), 'ok');
+        return;
+      } else if (act === 'move' || act === 'copy') {
+        const target = prompt('目标目录 ID（默认为当前目录 ' + currentId() + '）', currentId());
+        if (target === null) return;
+        const path = act === 'move' ? '/api/move' : '/api/copy';
+        await api(path + '?fid=' + encodeURIComponent(id) + '&type=' + type + '&targetDirId=' + encodeURIComponent(target || currentId()), { method: 'POST' });
+        setStatus((act === 'move' ? '移动' : '复制') + '成功', 'ok');
+      }
+      await load();
+    } catch (e) {
+      setStatus(e.message, 'error');
+    }
   });
 }
 function iconForFile(file, isDir) {
@@ -636,7 +813,7 @@ function formatTime(value) {
   return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
 }
 function escapeHtml(v) { return String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
-load();
+if ($('token').value.trim()) load();
 </script>
 </body>
 </html>`;
@@ -754,9 +931,10 @@ function pickString(value: JsonValue, paths: string[]): string | undefined {
 
 function fileType(name: string): string {
   const ext = name.split(".").pop()?.toLowerCase() || "";
-  if (["jpg", "jpeg", "png", "gif", "webp", "bmp"].includes(ext)) return "1";
-  if (["mp4", "mkv", "mov", "avi", "flv"].includes(ext)) return "3";
-  if (["mp3", "flac", "wav", "aac"].includes(ext)) return "4";
+  if (["jpg", "jpeg", "png", "gif", "webp", "bmp", "tiff", "tif", "psd", "raw", "tga", "livp", "heic", "ico"].includes(ext)) return "1";
+  if (["asf", "avi", "dv", "flv", "mkv", "mov", "mp4", "rm", "swf", "ts", "vob", "wmv", "rmvb", "mpg", "webm", "ogv", "m4v", "f4v", "3gp", "m3u8", "dat", "m3us"].includes(ext)) return "2";
+  if (["ac3", "flac", "m4a", "mp2", "mp3", "wav", "wma", "ape", "mpc", "tta", "ogg", "amr", "aac", "aiff", "au", "mka", "wv"].includes(ext)) return "3";
+  if (["txt", "rtf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "md", "pdf", "hlp", "csv"].includes(ext)) return "4";
   return "5";
 }
 

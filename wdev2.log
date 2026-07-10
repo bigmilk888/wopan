@@ -1,0 +1,130 @@
+
+ ⛅️ wrangler 4.107.0 (update available 4.107.1)
+───────────────────────────────────────────────
+Using secrets defined in .dev.vars
+Your Worker has access to the following bindings:
+Binding                                                        Resource                  Mode
+env.WOPAN_BASE_URL ("https://panservice.mail.wo.cn")           Environment Variable      local
+env.WOPAN_ZONE_URL ("https://tjupload.pan.wo.cn")              Environment Variable      local
+env.WOPAN_SPACE_TYPE ("0")                                     Environment Variable      local
+env.WOPAN_FAMILY_ID ("")                                       Environment Variable      local
+env.APP_TOKEN ("(hidden)")                                     Environment Variable      local
+env.WOPAN_ACCESS_TOKEN ("(hidden)")                            Environment Variable      local
+env.WOPAN_REFRESH_TOKEN ("(hidden)")                           Environment Variable      local
+
+⎔ Starting local server...
+[wrangler:info] Ready on http://127.0.0.1:8799
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+Using secrets defined in .dev.vars
+Your Worker has access to the following bindings:
+Binding                                                        Resource                  Mode
+env.WOPAN_BASE_URL ("https://panservice.mail.wo.cn")           Environment Variable      local
+env.WOPAN_ZONE_URL ("https://tjupload.pan.wo.cn")              Environment Variable      local
+env.WOPAN_SPACE_TYPE ("0")                                     Environment Variable      local
+env.WOPAN_FAMILY_ID ("")                                       Environment Variable      local
+env.APP_TOKEN ("(hidden)")                                     Environment Variable      local
+env.WOPAN_ACCESS_TOKEN ("(hidden)")                            Environment Variable      local
+env.WOPAN_REFRESH_TOKEN ("(hidden)")                           Environment Variable      local
+
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+Using secrets defined in .dev.vars
+Your Worker has access to the following bindings:
+Binding                                                        Resource                  Mode
+env.WOPAN_BASE_URL ("https://panservice.mail.wo.cn")           Environment Variable      local
+env.WOPAN_ZONE_URL ("https://tjupload.pan.wo.cn")              Environment Variable      local
+env.WOPAN_SPACE_TYPE ("0")                                     Environment Variable      local
+env.WOPAN_FAMILY_ID ("")                                       Environment Variable      local
+env.APP_TOKEN ("(hidden)")                                     Environment Variable      local
+env.WOPAN_ACCESS_TOKEN ("(hidden)")                            Environment Variable      local
+env.WOPAN_REFRESH_TOKEN ("(hidden)")                           Environment Variable      local
+
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+Using secrets defined in .dev.vars
+Your Worker has access to the following bindings:
+Binding                                                        Resource                  Mode
+env.WOPAN_BASE_URL ("https://panservice.mail.wo.cn")           Environment Variable      local
+env.WOPAN_ZONE_URL ("https://tjupload.pan.wo.cn")              Environment Variable      local
+env.WOPAN_SPACE_TYPE ("0")                                     Environment Variable      local
+env.WOPAN_FAMILY_ID ("")                                       Environment Variable      local
+env.APP_TOKEN ("(hidden)")                                     Environment Variable      local
+env.WOPAN_ACCESS_TOKEN ("(hidden)")                            Environment Variable      local
+env.WOPAN_REFRESH_TOKEN ("(hidden)")                           Environment Variable      local
+
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+Using secrets defined in .dev.vars
+Your Worker has access to the following bindings:
+Binding                                                        Resource                  Mode
+env.WOPAN_BASE_URL ("https://panservice.mail.wo.cn")           Environment Variable      local
+env.WOPAN_ZONE_URL ("https://tjupload.pan.wo.cn")              Environment Variable      local
+env.WOPAN_SPACE_TYPE ("0")                                     Environment Variable      local
+env.WOPAN_FAMILY_ID ("")                                       Environment Variable      local
+env.APP_TOKEN ("(hidden)")                                     Environment Variable      local
+env.WOPAN_ACCESS_TOKEN ("(hidden)")                            Environment Variable      local
+env.WOPAN_REFRESH_TOKEN ("(hidden)")                           Environment Variable      local
+
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+Using secrets defined in .dev.vars
+Your Worker has access to the following bindings:
+Binding                                                        Resource                  Mode
+env.WOPAN_BASE_URL ("https://panservice.mail.wo.cn")           Environment Variable      local
+env.WOPAN_ZONE_URL ("https://tjupload.pan.wo.cn")              Environment Variable      local
+env.WOPAN_SPACE_TYPE ("0")                                     Environment Variable      local
+env.WOPAN_FAMILY_ID ("")                                       Environment Variable      local
+env.APP_TOKEN ("(hidden)")                                     Environment Variable      local
+env.WOPAN_ACCESS_TOKEN ("(hidden)")                            Environment Variable      local
+env.WOPAN_REFRESH_TOKEN ("(hidden)")                           Environment Variable      local
+
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+Using secrets defined in .dev.vars
+Your Worker has access to the following bindings:
+Binding                                                        Resource                  Mode
+env.WOPAN_BASE_URL ("https://panservice.mail.wo.cn")           Environment Variable      local
+env.WOPAN_ZONE_URL ("https://tjupload.pan.wo.cn")              Environment Variable      local
+env.WOPAN_SPACE_TYPE ("0")                                     Environment Variable      local
+env.WOPAN_FAMILY_ID ("")                                       Environment Variable      local
+env.APP_TOKEN ("(hidden)")                                     Environment Variable      local
+env.WOPAN_ACCESS_TOKEN ("(hidden)")                            Environment Variable      local
+env.WOPAN_REFRESH_TOKEN ("(hidden)")                           Environment Variable      local
+
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
