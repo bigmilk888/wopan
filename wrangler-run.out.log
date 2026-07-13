@@ -1009,3 +1009,117 @@ env.WOPAN_REFRESH_TOKEN ("(hidden)")                           Environment Varia
 [wrangler:info] GET / 200 OK (4ms)
 [wrangler:info] GET /favicon.ico 401 Unauthorized (3ms)
 [wrangler:info] GET /api/list 200 OK (93ms)
+[wrangler:info] GET / 200 OK (6ms)
+[wrangler:info] GET /favicon.ico 401 Unauthorized (9ms)
+[wrangler:info] GET /api/list 200 OK (168ms)
+⎔ Reloading local server...
+⎔ Local server updated and ready
+[wrangler:info] GET / 200 OK (4108ms)
+[wrangler:info] GET /favicon.ico 401 Unauthorized (10ms)
+[wrangler:info] GET /api/list 200 OK (212ms)
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+[wrangler:info] GET / 200 OK (10ms)
+[wrangler:info] GET / 200 OK (5ms)
+[wrangler:info] GET / 200 OK (10ms)
+[wrangler:info] GET /api/list 200 OK (233ms)
+[wrangler:info] GET /favicon.ico 401 Unauthorized (4ms)
+[wrangler:info] GET / 200 OK (9ms)
+[wrangler:info] GET /api/list 200 OK (193ms)
+[wrangler:info] GET /favicon.ico 401 Unauthorized (4ms)
+[wrangler:info] GET / 200 OK (6ms)
+[wrangler:info] GET /api/list 200 OK (87ms)
+[wrangler:info] GET /favicon.ico 401 Unauthorized (3ms)
+[wrangler:info] GET / 200 OK (6ms)
+[wrangler:info] GET /api/list 200 OK (138ms)
+[wrangler:info] GET /favicon.ico 401 Unauthorized (5ms)
+[wrangler:info] GET /api/list 200 OK (226ms)
+[wrangler:info] POST /api/share 200 OK (313ms)
+[wrangler:info] GET /api/download-zip 200 OK (1250ms)
+[wrangler:info] GET /api/list 200 OK (179ms)
+[wrangler:info] GET /api/list 200 OK (76ms)
+[wrangler:info] GET /api/list 200 OK (70ms)
+[wrangler:info] GET /api/list 200 OK (86ms)
+[wrangler:info] GET /api/list 200 OK (76ms)
+[wrangler:info] GET /api/list 200 OK (73ms)
+[wrangler:info] GET /api/list 200 OK (92ms)
+[wrangler:info] GET /api/list 200 OK (101ms)
+[wrangler:info] GET /api/list 200 OK (193ms)
+[wrangler:info] GET /api/list 200 OK (180ms)
+[wrangler:info] GET /api/list 200 OK (91ms)
+[wrangler:info] GET /api/list 200 OK (76ms)
+[wrangler:info] GET /api/list 200 OK (83ms)
+[wrangler:info] GET /api/list 200 OK (203ms)
+[wrangler:info] GET /api/list 200 OK (87ms)
+[wrangler:info] GET /api/list 200 OK (79ms)
+[wrangler:info] GET /api/list 200 OK (165ms)
+[wrangler:info] GET /api/list 200 OK (77ms)
+[wrangler:info] POST /api/share 200 OK (385ms)
+[wrangler:info] POST /api/share 200 OK (278ms)
+[wrangler:info] POST /api/share 200 OK (334ms)
+[wrangler:info] GET / 200 OK (9ms)
+[wrangler:info] GET /api/list 200 OK (259ms)
+[wrangler:info] GET /favicon.ico 401 Unauthorized (4ms)
+[wrangler:info] POST /api/share 200 OK (179ms)
+[wrangler:info] POST /api/share 200 OK (339ms)
+[wrangler:info] POST /api/share 200 OK (358ms)
+[wrangler:info] POST /api/direct 200 OK (118ms)
+[wrangler:info] POST /api/share 200 OK (354ms)
+[wrangler:info] POST /api/share 200 OK (208ms)
+[wrangler:info] POST /api/direct 200 OK (106ms)
+[wrangler:info] POST /api/share 200 OK (329ms)
+[wrangler:info] POST /api/direct 200 OK (94ms)
+[wrangler:info] GET /api/list 200 OK (180ms)
+[wrangler:info] POST /api/share 200 OK (207ms)
+[wrangler:info] POST /api/direct 200 OK (90ms)
+[wrangler:info] POST /api/share 200 OK (316ms)
+[wrangler:info] GET /api/list 200 OK (216ms)
+[wrangler:info] POST /api/share 200 OK (271ms)
+[wrangler:info] POST /api/share 200 OK (285ms)
+[wrangler:info] GET /api/download 302 Found (227ms)
+[wrangler:info] POST /api/share 200 OK (354ms)
+[wrangler:info] POST /api/direct 200 OK (137ms)
+[wrangler:info] POST /api/share 200 OK (295ms)
+[wrangler:info] POST /api/direct 200 OK (106ms)
+[wrangler:info] POST /api/share 200 OK (436ms)
+[wrangler:info] GET /api/list 200 OK (227ms)
+[wrangler:info] POST /api/share 200 OK (200ms)
+[wrangler:info] POST /api/direct 200 OK (82ms)
+[wrangler:info] POST /api/share 200 OK (258ms)
+[wrangler:info] POST /api/direct 200 OK (91ms)
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+[wrangler:info] GET / 200 OK (14ms)
+[wrangler:info] GET /api/list 401 Unauthorized (4ms)
+[wrangler:info] GET /api/view 200 OK (530ms)
+[wrangler:info] GET /api/view 200 OK (331ms)
+[wrangler:info] GET /api/view 200 OK (553ms)
+[wrangler:info] GET /api/view 200 OK (560ms)
+[wrangler:info] GET /api/list 200 OK (440ms)
+[wrangler:info] GET / 200 OK (5ms)
+[wrangler:info] GET / 200 OK (6ms)
+[wrangler:info] GET / 200 OK (5ms)
+[wrangler:info] GET / 200 OK (5ms)
+[wrangler:info] GET / 200 OK (4ms)
+[wrangler:info] GET / 200 OK (5ms)
+[wrangler:info] GET / 200 OK (8ms)
+⎔ Reloading local server...
+⎔ Local server updated and ready
+[wrangler:info] GET / 200 OK (13ms)
+[wrangler:info] GET /api/list 401 Unauthorized (7ms)
