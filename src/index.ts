@@ -65,55 +65,6 @@ class WopanClient {
     return this.requestWoHome("QueryAllFiles", param);
   }
 
-  async listAll(parentDirectoryId: string): Promise<JsonObject[]> {
-    const out: JsonObject[] = [];
-    let page = 0;
-    const pageSize = 200;
-    for (;;) {
-      const data = (await this.list(parentDirectoryId, page, pageSize)) as JsonObject;
-      const files = (data.files as JsonObject[] | undefined) || [];
-      out.push(...files);
-      if (files.length < pageSize) break;
-      page++;
-      if (page > 200) break;
-    }
-    return out;
-  }
-
-  async collectDownloadEntries(
-    items: { id: string; fid: string; type: number; name: string }[],
-    maxDepth = 12,
-  ): Promise<{ fid: string; path: string }[]> {
-    const out: { fid: string; path: string }[] = [];
-    const sanitize = (name: string) =>
-      String(name || "file").replace(/[\\/]+/g, "_").replace(/^[\s.]+|[\s.]+$/g, "");
-    const walk = async (dirId: string, prefix: string, depth: number): Promise<void> => {
-      if (depth > maxDepth) return;
-      const files = await this.listAll(dirId);
-      for (const f of files) {
-        const id = String(f.id ?? "");
-        const fid = String(f.fid ?? id ?? "");
-        const name = String(f.name ?? id ?? "file");
-        const isDir = Number(f.type ?? 1) === 0;
-        const path = prefix ? `${prefix}/${sanitize(name)}` : sanitize(name);
-        if (isDir) {
-          await walk(fid || id, path, depth + 1);
-        } else if (fid) {
-          out.push({ fid, path });
-        }
-      }
-    };
-    for (const it of items) {
-      const fid = it.fid || it.id;
-      if (Number(it.type) === 0) {
-        await walk(fid, sanitize(it.name), 1);
-      } else if (fid) {
-        out.push({ fid, path: sanitize(it.name) });
-      }
-    }
-    return out;
-  }
-
   async mkdir(parentDirectoryId: string, directoryName: string): Promise<JsonValue> {
     const param: JsonObject = {
       spaceType: this.spaceType,
@@ -201,6 +152,21 @@ class WopanClient {
     const found = urls.find((u) => u.fid === fid)?.url || urls[0]?.url;
     if (!found) throw new HttpError(502, "downloadUrl not found in wopan response");
     return found;
+  }
+
+  async getPackDownloadUrl(fileFids: string[], dirIds: string[]): Promise<string> {
+    if (!fileFids.length && !dirIds.length) throw new HttpError(400, "no items to pack");
+    const param: JsonObject = {
+      spaceType: this.spaceType,
+      fidList: fileFids,
+      dirList: dirIds,
+      clientId: CLIENT_ID,
+    };
+    if (this.spaceType === "1") param.familyId = this.familyId;
+    const data = (await this.requestWoHome("GetDownloadUrlV3", param)) as JsonObject;
+    const url = pickString(data, ["downloadUrl"]);
+    if (!url) throw new HttpError(502, "packdown url not found in wopan response");
+    return url;
   }
 
   async getDownloadUrls(fids: string[]): Promise<{ fid: string; url: string }[]> {
@@ -465,40 +431,23 @@ export default {
 
       if (request.method === "POST" && url.pathname === "/api/download-zip") {
         const body = (await safeJson(request)) as JsonObject | null;
-        if (!body || !Array.isArray(body.items)) throw new HttpError(400, "missing items");
-        const items = (body.items as JsonObject[])
-          .map((it) => ({
-            id: String(it.id ?? ""),
-            fid: String(it.fid ?? it.id ?? ""),
-            type: Number(it.type ?? 1),
-            name: String(it.name ?? it.id ?? "file"),
-          }))
-          .filter((it) => it.fid || it.id);
-        if (!items.length) throw new HttpError(400, "missing items");
-        const entries = await client.collectDownloadEntries(items);
-        if (!entries.length) throw new HttpError(400, "no downloadable files found");
-        const urls = await client.getDownloadUrls(entries.map((e) => e.fid));
-        const urlByFid = new Map(urls.map((u) => [u.fid, u.url]));
-        const zip = new ZipBuilder();
-        let added = 0;
-        for (const entry of entries) {
-          const url = urlByFid.get(entry.fid);
-          if (!url) continue;
-          const upstream = await fetch(normalizeRedirectUrl(url), { redirect: "follow", headers: commonHeaders() });
-          if (!upstream.ok || !upstream.body) continue;
-          const bytes = new Uint8Array(await upstream.arrayBuffer());
-          zip.addFile(entry.path, bytes);
-          added++;
-        }
-        if (!added) throw new HttpError(502, "failed to fetch any file content");
-        const zipName = typeof body.name === "string" && body.name ? body.name : "wopan-download";
-        return new Response(zip.build(), {
-          headers: {
-            "Content-Type": "application/zip",
-            "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(zipName)}.zip`,
-            "Cache-Control": "no-store",
-          },
-        });
+        const { fileFids, dirIds } = packItemsFromBody(body);
+        const packUrl = await client.getPackDownloadUrl(fileFids, dirIds);
+        const zipName = body && typeof body.name === "string" && body.name ? body.name : "wopan-download";
+        const upstream = await fetch(normalizeRedirectUrl(packUrl), { redirect: "follow", headers: commonHeaders() });
+        if (!upstream.ok || !upstream.body) throw new HttpError(502, "failed to fetch pack download");
+        const headers = new Headers(upstream.headers);
+        headers.set("Content-Type", "application/zip");
+        headers.set("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(zipName)}.zip`);
+        headers.set("Cache-Control", "no-store");
+        headers.delete("Content-Encoding");
+        return new Response(upstream.body, { status: upstream.status, headers });
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/pack-url") {
+        const body = (await safeJson(request)) as JsonObject | null;
+        const { fileFids, dirIds } = packItemsFromBody(body);
+        return json({ url: await client.getPackDownloadUrl(fileFids, dirIds) });
       }
 
       if (request.method === "GET" && url.pathname === "/api/view") {
@@ -702,6 +651,24 @@ function splitIds(fidParam: string, type: number): { dirList: string[]; fileList
 async function parseIdLists(request: Request, url: URL): Promise<{ dirList: string[]; fileList: string[] }> {
   const body = await safeJson(request);
   return idListsFromBody(body, url);
+}
+
+function packItemsFromBody(body: JsonObject | null): { fileFids: string[]; dirIds: string[] } {
+  if (!body || !Array.isArray(body.items)) throw new HttpError(400, "missing items");
+  const fileFids: string[] = [];
+  const dirIds: string[] = [];
+  for (const raw of body.items as JsonObject[]) {
+    const id = String(raw.id ?? "");
+    const fid = String(raw.fid ?? id ?? "");
+    const type = Number(raw.type ?? 1);
+    if (type === 0) {
+      if (id) dirIds.push(id);
+    } else if (fid) {
+      fileFids.push(fid);
+    }
+  }
+  if (!fileFids.length && !dirIds.length) throw new HttpError(400, "missing items");
+  return { fileFids, dirIds };
 }
 
 function idListsFromBody(body: JsonObject | null, url: URL): { dirList: string[]; fileList: string[] } {
@@ -1025,10 +992,14 @@ $('bulkDownload').onclick = () => doBulkDownload();
 async function doBulkDownload() {
   const sel = selectedItems();
   if (!sel.length) return;
+  const items = sel.map((it) => ({ id: it.id, fid: it.fid, type: it.type, name: it.name }));
+  const zipName = sel.length === 1 ? (sel[0].name || 'download') : ('wopan-' + new Date().toISOString().slice(0, 10));
+  await packDownload(items, zipName);
+}
+async function packDownload(items, zipName) {
+  if (!items || !items.length) return;
   setBusy(true);
   try {
-    const items = sel.map((it) => ({ id: it.id, fid: it.fid, type: it.type, name: it.name }));
-    const zipName = sel.length === 1 ? (sel[0].name || 'download') : ('wopan-' + new Date().toISOString().slice(0, 10));
     const res = await fetch('/api/download-zip?auth=' + encodeURIComponent(token()), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1050,7 +1021,7 @@ async function doBulkDownload() {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
-    setStatus('已生成包含所选 ' + sel.length + ' 个项目的压缩包（' + zipName + '.zip）', 'ok');
+    setStatus('已生成压缩包（' + zipName + '.zip），共 ' + items.length + ' 个项目', 'ok');
   } catch (err) { setStatus(err.message, 'error'); }
   finally { setBusy(false); }
 }
@@ -1170,6 +1141,7 @@ function render() {
     if (isDir) {
       actionsHtml =
         '<button data-open="' + escapeHtml(id) + '">打开</button>' +
+        '<button class="abtn" data-folder-download data-id="' + escapeHtml(id) + '" data-name="' + escapeHtml(name) + '">下载</button>' +
         shareMenu(id, fid, 0) +
         moreMenu(id, 0);
     } else {
@@ -1250,6 +1222,12 @@ function render() {
     } catch (err) {
       setStatus(err.message, 'error');
     }
+  });
+  document.querySelectorAll('[data-folder-download]').forEach(btn => btn.onclick = async (e) => {
+    e.stopPropagation();
+    const id = btn.dataset.id;
+    const name = btn.dataset.name || id;
+    await packDownload([{ id: id, fid: id, type: 0, name: name }], name);
   });
   document.querySelectorAll('[data-preview]').forEach(btn => btn.onclick = (e) => {
     e.stopPropagation();
@@ -1340,7 +1318,9 @@ $('detailMask').addEventListener('click', (e) => { if (e.target === $('detailMas
 async function showShareResult(data, items, shareError) {
   const url = (data && data.shareUrl) || '';
   const code = (data && data.shareCode) || '';
-  const files = (items || []).filter((it) => Number(it.type) === 1);
+  const all = items || [];
+  const files = all.filter((it) => Number(it.type) === 1);
+  const folders = all.filter((it) => Number(it.type) === 0);
   let directHtml = '';
   if (files.length) {
     try {
@@ -1359,10 +1339,24 @@ async function showShareResult(data, items, shareError) {
         })
         .filter(Boolean);
       if (links.length) {
-        directHtml = '<div class="muted" style="margin-top:14px">直链（点击直接下载，域名以 download.pan.wo.cn 开头）：</div>' +
+        directHtml = '<div class="muted" style="margin-top:14px">文件直链（点击直接下载，域名以 download.pan.wo.cn 开头）：</div>' +
           '<div style="margin-top:6px">' + links.join('') + '</div>';
       }
     } catch (e) { /* ignore individual failures */ }
+  }
+  const needPack = folders.length > 0 || all.length > 1;
+  if (needPack) {
+    try {
+      const res = await api('/api/pack-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: all.map((it) => ({ id: it.id, fid: it.fid || it.id, type: it.type })) }),
+      });
+      if (res && res.url) {
+        directHtml += '<div class="muted" style="margin-top:14px">压缩包直链（包含所选 ' + all.length + ' 个项目的 zip 打包下载）：</div>' +
+          '<div style="margin-top:6px"><a href="' + escapeHtml(res.url) + '" target="_blank" rel="noreferrer" style="color:#166534;word-break:break-all">' + escapeHtml(res.url) + '</a></div>';
+      }
+    } catch (e) { /* ignore pack failures */ }
   }
   let headHtml;
   if (url) {
@@ -1562,143 +1556,6 @@ function streamResponse(upstream: Response, attachment: boolean, name: string): 
   headers.set("Cache-Control", "private, max-age=0, no-store");
   if (attachment) headers.set("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(name)}`);
   return new Response(upstream.body, { status: upstream.status, headers });
-}
-
-class ZipBuilder {
-  private readonly chunks: Uint8Array[] = [];
-  private readonly entries: { name: Uint8Array; offset: number; crc: number; size: number }[] = [];
-  private readonly names = new Set<string>();
-
-  addFile(name: string, data: Uint8Array): void {
-    const finalName = this.uniqueName(name);
-    const nameBytes = utf8(finalName);
-    const crc = crc32(data);
-    const offset = this.size();
-    const header = localFileHeader(finalName, crc, data.byteLength);
-    this.chunks.push(header, data);
-    this.entries.push({ name: nameBytes, offset, crc, size: data.byteLength });
-  }
-
-  build(): Uint8Array {
-    const centralStart = this.size();
-    const central: Uint8Array[] = [];
-    for (const e of this.entries) {
-      central.push(centralDirHeader(e.name, e.crc, e.size, e.offset));
-    }
-    const centralBytes = concat(central);
-    const end = endOfCentralDirectory(this.entries.length, centralBytes.byteLength, centralStart);
-    return concat([...this.chunks, centralBytes, end]);
-  }
-
-  private size(): number {
-    let n = 0;
-    for (const c of this.chunks) n += c.byteLength;
-    return n;
-  }
-
-  private uniqueName(name: string): string {
-    if (!this.names.has(name)) {
-      this.names.add(name);
-      return name;
-    }
-    const dot = name.lastIndexOf(".");
-    const base = dot > 0 ? name.slice(0, dot) : name;
-    const ext = dot > 0 ? name.slice(dot) : "";
-    let i = 1;
-    let candidate = `${base} (${i})${ext}`;
-    while (this.names.has(candidate)) {
-      i++;
-      candidate = `${base} (${i})${ext}`;
-    }
-    this.names.add(candidate);
-    return candidate;
-  }
-}
-
-function localFileHeader(name: string, crc: number, size: number): Uint8Array {
-  const nameBytes = utf8(name);
-  const out = new Uint8Array(30 + nameBytes.byteLength);
-  const view = new DataView(out.buffer);
-  view.setUint32(0, 0x04034b50, true);
-  view.setUint16(4, 20, true);
-  view.setUint16(6, 0x0800, true); // UTF-8 names
-  view.setUint16(8, 0, true); // store, no compression
-  view.setUint16(10, 0, true); // mod time
-  view.setUint16(12, 0x21, true); // mod date (1980-01-01)
-  view.setUint32(14, crc >>> 0, true);
-  view.setUint32(18, size, true);
-  view.setUint32(22, size, true);
-  view.setUint16(26, nameBytes.byteLength, true);
-  view.setUint16(28, 0, true);
-  out.set(nameBytes, 30);
-  return out;
-}
-
-function centralDirHeader(nameBytes: Uint8Array, crc: number, size: number, offset: number): Uint8Array {
-  const out = new Uint8Array(46 + nameBytes.byteLength);
-  const view = new DataView(out.buffer);
-  view.setUint32(0, 0x02014b50, true);
-  view.setUint16(4, 20, true);
-  view.setUint16(6, 20, true);
-  view.setUint16(8, 0x0800, true);
-  view.setUint16(10, 0, true);
-  view.setUint16(12, 0, true);
-  view.setUint16(14, 0x21, true);
-  view.setUint32(16, crc >>> 0, true);
-  view.setUint32(20, size, true);
-  view.setUint32(24, size, true);
-  view.setUint16(28, nameBytes.byteLength, true);
-  view.setUint16(30, 0, true);
-  view.setUint16(32, 0, true);
-  view.setUint16(34, 0, true);
-  view.setUint32(38, 0, true);
-  view.setUint32(42, offset, true);
-  out.set(nameBytes, 46);
-  return out;
-}
-
-function endOfCentralDirectory(count: number, centralSize: number, centralOffset: number): Uint8Array {
-  const out = new Uint8Array(22);
-  const view = new DataView(out.buffer);
-  view.setUint32(0, 0x06054b50, true);
-  view.setUint16(8, count, true);
-  view.setUint16(10, count, true);
-  view.setUint32(12, centralSize, true);
-  view.setUint32(16, centralOffset, true);
-  view.setUint16(20, 0, true);
-  return out;
-}
-
-function concat(parts: Uint8Array[]): Uint8Array {
-  let total = 0;
-  for (const p of parts) total += p.byteLength;
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const p of parts) {
-    out.set(p, offset);
-    offset += p.byteLength;
-  }
-  return out;
-}
-
-const CRC_TABLE: Uint32Array = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(data: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < data.byteLength; i++) {
-    crc = CRC_TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
 }
 
 function commonHeaders(): Record<string, string> {
