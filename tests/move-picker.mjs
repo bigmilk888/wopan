@@ -17,7 +17,7 @@ async function main() {
 
   await page.goto(BASE_URL + "/");
   await page.fill("#token", APP_TOKEN);
-  await page.click("#saveToken");
+  await page.locator("#token").blur();
   await page.waitForSelector("#fileRows tr[data-id]", { timeout: 20000 });
 
   // Create source folder A and target folder B at root
