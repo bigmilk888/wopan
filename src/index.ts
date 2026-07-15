@@ -1108,9 +1108,17 @@ async function load(page) {
     const data = await api('/api/list?parentId=' + currentId() + '&page=' + state.page + '&pageSize=' + state.pageSize);
     state.files = data.files || [];
     state.hasMore = !!data.hasMore;
+    const v = $('token').value.trim();
+    if (v) { try { localStorage.setItem('appToken', v); } catch (_) {} }
     render();
-  } catch (e) { setStatus(e.message, 'error'); }
-  finally { setBusy(false); renderPager(); }
+  } catch (e) {
+    setStatus(e.message, 'error');
+    if (/unauthorized|401|未授权|访问密码|认证/i.test(e.message)) {
+      state.stack = [{ id: '0', name: '根目录' }];
+      state.files = [];
+      render();
+    }
+  } finally { setBusy(false); renderPager(); }
 }
 function renderPager() {
   $('pageInfo').textContent = '第 ' + (state.page + 1) + ' 页';
@@ -1481,7 +1489,6 @@ function escapeHtml(v) { return String(v).replace(/[&<>"']/g, c => ({'&':'&amp;'
 function saveTokenFromNav() {
   const v = $('token').value.trim();
   if (!v) return;
-  localStorage.setItem('appToken', v);
   load();
 }
 $('token').addEventListener('blur', saveTokenFromNav);

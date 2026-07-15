@@ -4,11 +4,7 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="e17d355a-1423-42bd-9e04-08895af6533f" name="Changes" comment="1、优化分页参数，分页组件信息展示&#10;2、给网站加上logo">
-      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/index.ts" beforeDir="false" afterPath="$PROJECT_DIR$/src/index.ts" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/_direct_sample.txt" beforeDir="false" afterPath="$PROJECT_DIR$/tests/_direct_sample.txt" afterDir="false" />
-    </list>
+    <list default="true" id="e17d355a-1423-42bd-9e04-08895af6533f" name="Changes" comment="优化分享直链；分享文件夹或批量分享时，返回压缩文件下载直链" />
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
     <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
@@ -64,7 +60,7 @@
       <updated>1783499910558</updated>
       <workItem from="1783499911728" duration="337000" />
       <workItem from="1783563856076" duration="35000" />
-      <workItem from="1783911099928" duration="2434000" />
+      <workItem from="1783911099928" duration="2598000" />
     </task>
     <task id="LOCAL-00001" summary="1、优化分页参数，分页组件信息展示&#10;2、给网站加上logo">
       <option name="closed" value="true" />
@@ -74,7 +70,15 @@
       <option name="project" value="LOCAL" />
       <updated>1783912225439</updated>
     </task>
-    <option name="localTasksCounter" value="2" />
+    <task id="LOCAL-00002" summary="优化分享直链；分享文件夹或批量分享时，返回压缩文件下载直链">
+      <option name="closed" value="true" />
+      <created>1783916441733</created>
+      <option name="number" value="00002" />
+      <option name="presentableId" value="LOCAL-00002" />
+      <option name="project" value="LOCAL" />
+      <updated>1783916441733</updated>
+    </task>
+    <option name="localTasksCounter" value="3" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -105,6 +109,7 @@
   </component>
   <component name="VcsManagerConfiguration">
     <MESSAGE value="1、优化分页参数，分页组件信息展示&#10;2、给网站加上logo" />
-    <option name="LAST_COMMIT_MESSAGE" value="1、优化分页参数，分页组件信息展示&#10;2、给网站加上logo" />
+    <MESSAGE value="优化分享直链；分享文件夹或批量分享时，返回压缩文件下载直链" />
+    <option name="LAST_COMMIT_MESSAGE" value="优化分享直链；分享文件夹或批量分享时，返回压缩文件下载直链" />
   </component>
 </project>
