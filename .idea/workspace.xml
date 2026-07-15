@@ -4,7 +4,10 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="e17d355a-1423-42bd-9e04-08895af6533f" name="Changes" comment="优化分享直链；分享文件夹或批量分享时，返回压缩文件下载直链" />
+    <list default="true" id="e17d355a-1423-42bd-9e04-08895af6533f" name="Changes" comment="fix:访问密码更改错误时提示未授权">
+      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/index.ts" beforeDir="false" afterPath="$PROJECT_DIR$/src/index.ts" afterDir="false" />
+    </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
     <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
@@ -30,6 +33,7 @@
   </component>
   <component name="PropertiesComponent">{
   &quot;keyToString&quot;: {
+    &quot;ASKED_ADD_EXTERNAL_FILES&quot;: &quot;true&quot;,
     &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
     &quot;kotlin-language-version-configured&quot;: &quot;true&quot;,
     &quot;last_opened_file_path&quot;: &quot;D:/test&quot;,
@@ -61,6 +65,8 @@
       <workItem from="1783499911728" duration="337000" />
       <workItem from="1783563856076" duration="35000" />
       <workItem from="1783911099928" duration="2598000" />
+      <workItem from="1784079725460" duration="125000" />
+      <workItem from="1784094994731" duration="179000" />
     </task>
     <task id="LOCAL-00001" summary="1、优化分页参数，分页组件信息展示&#10;2、给网站加上logo">
       <option name="closed" value="true" />
@@ -78,7 +84,15 @@
       <option name="project" value="LOCAL" />
       <updated>1783916441733</updated>
     </task>
-    <option name="localTasksCounter" value="3" />
+    <task id="LOCAL-00003" summary="fix:访问密码更改错误时提示未授权">
+      <option name="closed" value="true" />
+      <created>1784079822225</created>
+      <option name="number" value="00003" />
+      <option name="presentableId" value="LOCAL-00003" />
+      <option name="project" value="LOCAL" />
+      <updated>1784079822225</updated>
+    </task>
+    <option name="localTasksCounter" value="4" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -110,6 +124,7 @@
   <component name="VcsManagerConfiguration">
     <MESSAGE value="1、优化分页参数，分页组件信息展示&#10;2、给网站加上logo" />
     <MESSAGE value="优化分享直链；分享文件夹或批量分享时，返回压缩文件下载直链" />
-    <option name="LAST_COMMIT_MESSAGE" value="优化分享直链；分享文件夹或批量分享时，返回压缩文件下载直链" />
+    <MESSAGE value="fix:访问密码更改错误时提示未授权" />
+    <option name="LAST_COMMIT_MESSAGE" value="fix:访问密码更改错误时提示未授权" />
   </component>
 </project>

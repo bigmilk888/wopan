@@ -18,3 +18,7 @@ WOPAN_FAMILY_ID = ""
 # wrangler secret put WOPAN_ACCESS_TOKEN
 # wrangler secret put WOPAN_REFRESH_TOKEN
 
+[[kv_namespaces]]
+binding = "TOKEN_KV"
+id = "83aea52ae9e84a2b8fb04f3e87dcc71f"
+

@@ -1,0 +1,58 @@
+
+> wopan-worker@0.1.0 dev
+> wrangler dev
+
+
+ ⛅️ wrangler 4.107.0
+────────────────────
+Using secrets defined in .dev.vars
+Your Worker has access to the following bindings:
+Binding                                                        Resource                  Mode
+env.WOPAN_BASE_URL ("https://panservice.mail.wo.cn")           Environment Variable      local
+env.WOPAN_ZONE_URL ("https://tjupload.pan.wo.cn")              Environment Variable      local
+env.WOPAN_SPACE_TYPE ("0")                                     Environment Variable      local
+env.WOPAN_FAMILY_ID ("")                                       Environment Variable      local
+env.APP_TOKEN ("(hidden)")                                     Environment Variable      local
+env.WOPAN_ACCESS_TOKEN ("(hidden)")                            Environment Variable      local
+env.WOPAN_REFRESH_TOKEN ("(hidden)")                           Environment Variable      local
+
+⎔ Starting local server...
+[wrangler:info] Ready on http://127.0.0.1:8787
+[wrangler:info] GET / 200 OK (19ms)
+[wrangler:info] GET /favicon.ico 401 Unauthorized (8ms)
+[wrangler:info] GET / 200 OK (6ms)
+[wrangler:info] GET /favicon.ico 401 Unauthorized (3ms)
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+⎔ Reloading local server...
+⎔ Local server updated and ready
+Using secrets defined in .dev.vars
+Your Worker has access to the following bindings:
+Binding                                                         Resource                  Mode
+env.TOKEN_KV (83aea52ae9e84a2b8fb04f3e87dcc71f)                 KV Namespace              local
+env.WOPAN_BASE_URL ("https://panservice.mail.wo.cn")            Environment Variable      local
+env.WOPAN_ZONE_URL ("https://tjupload.pan.wo.cn")               Environment Variable      local
+env.WOPAN_SPACE_TYPE ("0")                                      Environment Variable      local
+env.WOPAN_FAMILY_ID ("")                                        Environment Variable      local
+env.APP_TOKEN ("(hidden)")                                      Environment Variable      local
+env.WOPAN_ACCESS_TOKEN ("(hidden)")                             Environment Variable      local
+env.WOPAN_REFRESH_TOKEN ("(hidden)")                            Environment Variable      local
+
+⎔ Reloading local server...
+*** std::terminate() called with no exception
+
+[32mIf you think this is a bug then please create an issue at https://github.com/cloudflare/workers-sdk/issues/new/choose[0m

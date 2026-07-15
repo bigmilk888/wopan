@@ -1,11 +1,44 @@
 export interface Env {
   APP_TOKEN: string;
-  WOPAN_ACCESS_TOKEN: string;
+  WOPAN_ACCESS_TOKEN?: string;
   WOPAN_REFRESH_TOKEN?: string;
   WOPAN_BASE_URL?: string;
   WOPAN_ZONE_URL?: string;
   WOPAN_SPACE_TYPE?: string;
   WOPAN_FAMILY_ID?: string;
+  TOKEN_KV?: KVNamespace;
+}
+
+const KV_TOKENS_KEY = "wopan_auth_tokens";
+
+async function loadWopanTokens(env: Env): Promise<{ accessToken: string; refreshToken?: string }> {
+  const fromEnv: { accessToken: string; refreshToken?: string } = {
+    accessToken: env.WOPAN_ACCESS_TOKEN || "",
+    refreshToken: env.WOPAN_REFRESH_TOKEN,
+  };
+  if (env.TOKEN_KV) {
+    try {
+      const raw = await env.TOKEN_KV.get(KV_TOKENS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as JsonObject;
+        const accessToken = typeof parsed.accessToken === "string" ? parsed.accessToken : "";
+        const refreshToken = typeof parsed.refreshToken === "string" ? parsed.refreshToken : undefined;
+        if (accessToken) return { accessToken, refreshToken };
+      }
+    } catch {
+      // fall back to env values
+    }
+  }
+  return fromEnv;
+}
+
+async function saveWopanTokens(env: Env, accessToken: string, refreshToken?: string): Promise<void> {
+  if (!env.TOKEN_KV || !accessToken) return;
+  try {
+    await env.TOKEN_KV.put(KV_TOKENS_KEY, JSON.stringify({ accessToken, refreshToken: refreshToken ?? "" }));
+  } catch {
+    // best-effort persistence
+  }
 }
 
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
@@ -39,17 +72,30 @@ class WopanClient {
   private readonly familyId: string;
   private defaultFamilyId?: string;
 
-  constructor(private readonly env: Env) {
+  private constructor(private readonly env: Env, accessToken: string, refreshToken?: string) {
     this.baseUrl = (env.WOPAN_BASE_URL || BASE_URL).replace(/\/+$/, "");
     const zoneOverride = env.WOPAN_ZONE_URL?.replace(/\/+$/, "");
     this.configuredZoneUrl = zoneOverride && zoneOverride !== ZONE_URL ? zoneOverride : undefined;
-    this.accessToken = env.WOPAN_ACCESS_TOKEN;
-    this.refreshToken = env.WOPAN_REFRESH_TOKEN;
+    this.accessToken = accessToken;
+    this.refreshToken = refreshToken;
     this.spaceType = env.WOPAN_SPACE_TYPE || "0";
     this.familyId = env.WOPAN_FAMILY_ID || "";
     if (!this.accessToken || this.accessToken.length < 16) {
       throw new HttpError(500, "WOPAN_ACCESS_TOKEN must be at least 16 characters");
     }
+  }
+
+  static async create(env: Env): Promise<WopanClient> {
+    const { accessToken, refreshToken } = await loadWopanTokens(env);
+    if (env.TOKEN_KV && accessToken) {
+      try {
+        const existing = await env.TOKEN_KV.get(KV_TOKENS_KEY);
+        if (!existing) await saveWopanTokens(env, accessToken, refreshToken);
+      } catch {
+        // seeding is best-effort
+      }
+    }
+    return new WopanClient(env, accessToken, refreshToken);
   }
 
   async list(parentDirectoryId: string, pageNum = 0, pageSize = 50, sortRule = 0): Promise<JsonValue> {
@@ -331,6 +377,7 @@ class WopanClient {
     if (!accessToken || !refreshToken) throw new HttpError(502, `refresh token response missing tokens: ${JSON.stringify(data)}`);
     this.accessToken = accessToken;
     this.refreshToken = refreshToken;
+    await saveWopanTokens(this.env, accessToken, refreshToken);
     return data;
   }
 
@@ -419,7 +466,7 @@ export default {
       }
 
       requireAuth(request, env);
-      const client = new WopanClient(env);
+      const client = await WopanClient.create(env);
 
       if (request.method === "GET" && url.pathname === "/api/list") {
         const pageNum = intParam(url, "page", 0);
@@ -773,7 +820,13 @@ function indexHtml(): string {
     .preview-box { background: #fff; border-radius: 10px; width: min(960px, 100%); max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; }
     .preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #edf1f5; }
     .preview-body { padding: 16px; overflow: auto; flex: 1; }
-    .preview-body img, .preview-body video { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; border-radius: 6px; }
+    .preview-body img,     .preview-body video { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; border-radius: 6px; }
+    .preview-body .audio-player { display: flex; align-items: center; gap: 12px; width: 100%; margin: 4px 0; padding: 8px 12px; background: #f3f7ff; border: 1px solid #c9dcfb; border-radius: 10px; box-sizing: border-box; }
+    .preview-body .ap-toggle { flex: 0 0 auto; width: 36px; height: 36px; border: 0; border-radius: 50%; background: #1a73e8; color: #fff; font-size: 14px; cursor: pointer; line-height: 1; }
+    .preview-body .ap-track { position: relative; flex: 1 1 auto; height: 8px; background: #d4e1fb; border-radius: 6px; cursor: pointer; }
+    .preview-body .ap-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: #1a73e8; border-radius: 6px; }
+    .preview-body .ap-knob { position: absolute; top: 50%; left: 0%; width: 14px; height: 14px; border-radius: 50%; background: #1a73e8; border: 2px solid #fff; transform: translate(-50%, -50%); box-shadow: 0 1px 3px rgba(26,115,232,.5); pointer-events: none; }
+    .preview-body .ap-time { flex: 0 0 auto; font-size: 12px; color: #3a5bbf; font-variant-numeric: tabular-nums; }
     .preview-body pre { white-space: pre-wrap; word-break: break-all; font-size: 13px; line-height: 1.7; margin: 0; }
     table { width: 100%; border-collapse: collapse; background: #ffffff; border: 1px solid #d9e0e8; }
     th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #edf1f5; font-size: 14px; }
@@ -798,7 +851,7 @@ function indexHtml(): string {
 <body>
 <header>
   <div class="brand">
-    <img class="logo" src="https://nos.netease.com/ysf/1d06b67d87ce6a7b5c9e501bf9d84054.png" alt="盼云">
+    <img class="logo" src="https://p0.meituan.net/content/87328b02a98f26db5aa4adba8d937d60735354.png" alt="盼云">
     <h1>盼云</h1>
   </div>
   <div class="nav-token">
@@ -1280,6 +1333,7 @@ function shareMenu(id, fid, type) {
 }
 const IMG_EXT = ['jpg','jpeg','png','gif','webp','bmp','svg','heic','avif','tiff','tif','ico'];
 const VID_EXT = ['mp4','mkv','mov','avi','flv','webm','m4v','wmv','mpeg','mpg','ogv','m3u8','ts','rmvb','rm','3gp'];
+const AUD_EXT = ['mp3','flac','wav','aac','ogg','m4a','ape','wma','opus','amr','mid','midi','aiff','alac','tta','wv','caf'];
 const TXT_EXT = ['txt','md','csv','log','json','xml','html','htm','text','yml','yaml','ini','conf','bat','sh'];
 function openPreview(fid, name, type) {
   if (Number(type) === 0) return;
@@ -1294,6 +1348,15 @@ function openPreview(fid, name, type) {
     body.innerHTML = '<img src="' + viewUrl + '" alt="' + safeName + '">';
   } else if (VID_EXT.includes(ext)) {
     body.innerHTML = '<video src="' + viewUrl + '" controls autoplay></video>';
+  } else if (AUD_EXT.includes(ext)) {
+    body.innerHTML =
+      '<div class="audio-player">' +
+        '<audio class="ap-audio" src="' + viewUrl + '" preload="metadata" style="display:none"></audio>' +
+        '<button class="ap-toggle" type="button" aria-label="播放">▶</button>' +
+        '<div class="ap-track" role="progressbar"><div class="ap-fill"></div><div class="ap-knob"></div></div>' +
+        '<span class="ap-time">00:00 / 00:00</span>' +
+      '</div>';
+    setupAudioPlayer(body.querySelector('.audio-player'));
   } else if (TXT_EXT.includes(ext)) {
     body.innerHTML = '<div class="muted">加载中…</div>';
     fetch(viewUrl).then(r => r.text()).then(t => { body.innerHTML = '<pre>' + escapeHtml(t) + '</pre>'; })
@@ -1304,6 +1367,42 @@ function openPreview(fid, name, type) {
   $('previewMask').style.display = 'flex';
 }
 function closePreview() { $('previewMask').style.display = 'none'; $('previewBody').innerHTML = ''; }
+function setupAudioPlayer(root) {
+  if (!root) return;
+  const audio = root.querySelector('.ap-audio');
+  const toggle = root.querySelector('.ap-toggle');
+  const track = root.querySelector('.ap-track');
+  const fill = root.querySelector('.ap-fill');
+  const knob = root.querySelector('.ap-knob');
+  const time = root.querySelector('.ap-time');
+  const fmt = (s) => {
+    if (!isFinite(s) || s < 0) s = 0;
+    const m = Math.floor(s / 60), sec = Math.floor(s % 60);
+    return String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+  };
+  const render = () => {
+    const dur = audio.duration || 0, cur = audio.currentTime || 0;
+    const pct = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0;
+    fill.style.width = pct + '%';
+    knob.style.left = pct + '%';
+    time.textContent = fmt(cur) + ' / ' + fmt(dur);
+  };
+  toggle.addEventListener('click', () => {
+    if (audio.paused) audio.play(); else audio.pause();
+  });
+  audio.addEventListener('play', () => { toggle.textContent = '⏸'; });
+  audio.addEventListener('pause', () => { toggle.textContent = '▶'; });
+  audio.addEventListener('timeupdate', render);
+  audio.addEventListener('loadedmetadata', render);
+  audio.addEventListener('ended', () => { toggle.textContent = '▶'; render(); });
+  const seek = (e) => {
+    const rect = track.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    if (audio.duration) audio.currentTime = x * audio.duration;
+  };
+  track.addEventListener('click', seek);
+  render();
+}
 function showFileDetail(file) {
   const isDir = Number(file.type) === 0;
   $('detailTitle').textContent = file.name || file.id || file.fid || '详情';
