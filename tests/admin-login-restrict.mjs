@@ -15,6 +15,12 @@ const guestVerify = await fetch(BASE_URL + "/api/login/verify", { method: "POST"
 if (guestVerify.status !== 403) throw new Error("guest verify should be 403, got " + guestVerify.status);
 console.log("BACKEND GUEST DENIED CLOUD LOGIN OK");
 
+// admin verify with a bad code -> must NOT leak wopan tokens or raw upstream data in the response
+const adminVerify = await fetch(BASE_URL + "/api/login/verify", { method: "POST", headers: { Authorization: "Bearer " + ADMIN_TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ phone: "15577323892", code: "000000" }) });
+const adminVerifyText = await adminVerify.text();
+if (/accessToken|refreshToken|access_token|refresh_token/i.test(adminVerifyText)) throw new Error("verify response leaks tokens: " + adminVerifyText);
+console.log("BACKEND VERIFY NO TOKEN LEAK OK (" + adminVerify.status + ")");
+
 const guestStatus = await (await fetch(BASE_URL + "/api/login/status", { headers: { Authorization: "Bearer " + GUEST_TOKEN } })).json();
 if (guestStatus.admin !== false) throw new Error("guest status admin should be false");
 const adminStatus = await (await fetch(BASE_URL + "/api/login/status", { headers: { Authorization: "Bearer " + ADMIN_TOKEN } })).json();

@@ -416,7 +416,7 @@ class WopanClient {
     });
     const accessToken = pickString(data, ["access_token"]);
     const refreshToken = pickString(data, ["refresh_token"]);
-    if (!accessToken || !refreshToken) throw new HttpError(502, `refresh token response missing tokens: ${JSON.stringify(data)}`);
+    if (!accessToken || !refreshToken) throw new HttpError(502, "refresh token response missing tokens");
     this.accessToken = accessToken;
     this.refreshToken = refreshToken;
     await saveWopanTokens(this.env, accessToken, refreshToken);
@@ -567,7 +567,7 @@ export default {
         const fid = url.searchParams.get("fid");
         const sign = url.searchParams.get("sign");
         if (!fid || !sign) throw new HttpError(400, "missing fid or sign");
-        const expected = md5(fid + (env.SIGN_PARAM || ""));
+        const expected = md5(fid + bedSignParam(env));
         if (sign !== expected) throw new HttpError(403, "invalid sign");
         const name = url.searchParams.get("name") || "file";
         const client = await WopanClient.create(env);
@@ -603,9 +603,9 @@ export default {
         const data = (await wopanLoginVerify(env, phone, code)) as JsonObject;
         const accessToken = pickString(data, ["accessToken", "access_token", "token", "Token"]) || "";
         const refreshToken = pickString(data, ["refreshToken", "refresh_token"]) || "";
-        if (!accessToken) throw new HttpError(502, "login response missing accessToken: " + JSON.stringify(data));
+        if (!accessToken) throw new HttpError(502, "login response missing accessToken");
         await saveWopanTokens(env, accessToken, refreshToken);
-        return json({ ok: true, accessToken, refreshToken });
+        return json({ ok: true });
       }
 
       requireAuth(request, env);
@@ -626,11 +626,12 @@ export default {
         const zipName = body && typeof body.name === "string" && body.name ? body.name : "wopan-download";
         const upstream = await fetch(normalizeRedirectUrl(packUrl), { redirect: "follow", headers: commonHeaders() });
         if (!upstream.ok || !upstream.body) throw new HttpError(502, "failed to fetch pack download");
-        const headers = new Headers(upstream.headers);
-        headers.set("Content-Type", "application/zip");
-        headers.set("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(zipName)}.zip`);
-        headers.set("Cache-Control", "no-store");
-        headers.delete("Content-Encoding");
+        const headers = safeUpstreamHeaders(upstream, {
+          "Content-Type": "application/zip",
+          "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(zipName)}.zip`,
+          "Cache-Control": "no-store",
+        });
+        headers.delete("Content-Length");
         return new Response(upstream.body, { status: upstream.status, headers });
       }
 
@@ -664,7 +665,7 @@ export default {
         }
         if (!fids.length) throw new HttpError(400, "missing fids");
         const urls = await client.getDownloadUrls(fids);
-        const signParam = env.SIGN_PARAM || "";
+        const signParam = bedSignParam(env);
         const origin = url.origin;
         return json({
           urls: urls.map((u) => {
@@ -834,6 +835,12 @@ function requiredFormString(form: FormData, key: string): string {
   if (typeof value !== "string" || !value) throw new HttpError(400, `missing form field ${key}`);
   return value;
 }
+function bedSignParam(env: Env): string {
+  const value = (env.SIGN_PARAM || "").trim();
+  if (!value) throw new HttpError(500, "SIGN_PARAM is not configured");
+  return value;
+}
+
 function appTokens(env: Env): string[] {
   if (!env.APP_TOKEN || env.APP_TOKEN === "change-me") throw new HttpError(500, "APP_TOKEN is not configured");
   const list = env.APP_TOKEN.split(",").map((t) => t.trim()).filter(Boolean);
@@ -2047,9 +2054,18 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function safeUpstreamHeaders(upstream: Response, extra: Record<string, string> = {}): Headers {
+  const headers = new Headers();
+  for (const key of ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Last-Modified", "ETag"]) {
+    const value = upstream.headers.get(key);
+    if (value) headers.set(key, value);
+  }
+  for (const [key, value] of Object.entries(extra)) headers.set(key, value);
+  return headers;
+}
+
 function streamResponse(upstream: Response, attachment: boolean, name: string): Response {
-  const headers = new Headers(upstream.headers);
-  headers.set("Cache-Control", "private, max-age=0, no-store");
+  const headers = safeUpstreamHeaders(upstream, { "Cache-Control": "private, max-age=0, no-store" });
   if (attachment) headers.set("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(name)}`);
   return new Response(upstream.body, { status: upstream.status, headers });
 }
