@@ -1,5 +1,6 @@
 export interface Env {
   APP_TOKEN: string;
+  SIGN_PARAM?: string;
   WOPAN_ACCESS_TOKEN?: string;
   WOPAN_REFRESH_TOKEN?: string;
   WOPAN_BASE_URL?: string;
@@ -465,6 +466,21 @@ export default {
         return html(indexHtml());
       }
 
+      if (request.method === "GET" && url.pathname === "/api/bed") {
+        const fid = url.searchParams.get("fid");
+        const sign = url.searchParams.get("sign");
+        if (!fid || !sign) throw new HttpError(400, "missing fid or sign");
+        const expected = md5(fid + (env.SIGN_PARAM || ""));
+        if (sign !== expected) throw new HttpError(403, "invalid sign");
+        const name = url.searchParams.get("name") || "file";
+        const client = await WopanClient.create(env);
+        if (url.searchParams.get("mode") === "proxy") {
+          const upstream = await fetch(await client.getDownloadUrl(fid), { redirect: "follow" });
+          return streamResponse(upstream, false, name);
+        }
+        return redirectNoReferrer(normalizeRedirectUrl(await client.getDownloadUrl(fid)));
+      }
+
       requireAuth(request, env);
       const client = await WopanClient.create(env);
 
@@ -521,7 +537,18 @@ export default {
         }
         if (!fids.length) throw new HttpError(400, "missing fids");
         const urls = await client.getDownloadUrls(fids);
-        return json({ urls: urls.map((u) => ({ fid: u.fid, url: u.url })) });
+        const signParam = env.SIGN_PARAM || "";
+        const origin = url.origin;
+        return json({
+          urls: urls.map((u) => {
+            const bedSign = md5(u.fid + signParam);
+            return {
+              fid: u.fid,
+              url: u.url,
+              bedUrl: `${origin}/api/bed?fid=${encodeURIComponent(u.fid)}&sign=${bedSign}`,
+            };
+          }),
+        });
       }
 
       if (request.method === "GET" && url.pathname === "/api/proxy-download") {
@@ -946,7 +973,7 @@ function indexHtml(): string {
 <div id="shareResultMask" class="preview-mask" style="display:none">
   <div class="preview-box">
     <div class="preview-head">
-      <span class="file-name">分享成功</span>
+      <span id="shareResultTitle" class="file-name">分享</span>
       <button id="shareResultClose" class="abtn">关闭</button>
     </div>
     <div id="shareResultBody" class="preview-body"></div>
@@ -1429,6 +1456,7 @@ async function showShareResult(data, items, shareError) {
   const files = all.filter((it) => Number(it.type) === 1);
   const folders = all.filter((it) => Number(it.type) === 0);
   let directHtml = '';
+  let bedHtml = '';
   if (files.length) {
     try {
       const res = await api('/api/direct', {
@@ -1437,20 +1465,39 @@ async function showShareResult(data, items, shareError) {
         body: JSON.stringify({ fids: files.map((f) => f.fid || f.id) }),
       });
       const byFid = new Map((res.urls || []).map((u) => [u.fid, u.url]));
+      const bedByFid = new Map((res.urls || []).map((u) => [u.fid, u.bedUrl]));
       const links = files
-        .map((f) => {
+        .map((f, i) => {
           const fid = f.fid || f.id;
           const u = byFid.get(fid);
           if (!u) return null;
-          return '<div style="margin-bottom:6px"><span style="color:#18202a">' + escapeHtml(f.name || fid) + '：</span><a href="' + escapeHtml(u) + '" target="_blank" rel="noreferrer" style="color:#166534;word-break:break-all">' + escapeHtml(u) + '</a></div>';
+          return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><input readonly value="' + escapeHtml(u) + '" data-direct-url style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">' +
+            '<button class="primary" data-copy-direct>复制</button></div>';
+        })
+        .filter(Boolean);
+      const bedLinks = files
+        .map((f) => {
+          const fid = f.fid || f.id;
+          const b = bedByFid.get(fid);
+          if (!b) return null;
+          return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><input readonly value="' + escapeHtml(b) + '" data-bed-url style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">' +
+            '<button class="primary" data-copy-bed>复制</button></div>';
         })
         .filter(Boolean);
       if (links.length) {
-        directHtml = '<div class="muted" style="margin-top:14px">文件直链（点击直接下载，域名以 download.pan.wo.cn 开头）：</div>' +
+        directHtml = '<div class="muted" style="margin-top:14px">下载直链：</div>' +
           '<div style="margin-top:6px">' + links.join('') + '</div>';
+      }
+      if (bedLinks.length) {
+        bedHtml = '<div class="muted" style="margin-top:14px">文件床链接：</div>' +
+          '<div style="margin-top:6px;display:flex;flex-direction:column;gap:8px">' + bedLinks.join('') + '</div>';
       }
     } catch (e) { /* ignore individual failures */ }
   }
+  const titleNames = all.map((it) => it.name || it.fid || it.id).filter(Boolean);
+  const titleText = titleNames.length === 1 ? titleNames[0] : (titleNames.length > 1 ? '已选 ' + titleNames.length + ' 个项目' : '分享');
+  const titleEl = $('shareResultTitle');
+  if (titleEl) titleEl.textContent = titleText;
   const needPack = folders.length > 0 || all.length > 1;
   if (needPack) {
     try {
@@ -1461,21 +1508,21 @@ async function showShareResult(data, items, shareError) {
       });
       if (res && res.url) {
         directHtml += '<div class="muted" style="margin-top:14px">压缩包直链（包含所选 ' + all.length + ' 个项目的 zip 打包下载）：</div>' +
-          '<div style="margin-top:6px"><a href="' + escapeHtml(res.url) + '" target="_blank" rel="noreferrer" style="color:#166534;word-break:break-all">' + escapeHtml(res.url) + '</a></div>';
+          '<div style="margin-top:6px;display:flex;gap:8px;align-items:center"><input readonly value="' + escapeHtml(res.url) + '" style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">' +
+          '<button class="primary" data-copy-pack>复制</button></div>';
       }
     } catch (e) { /* ignore pack failures */ }
   }
   let headHtml;
   if (url) {
     headHtml =
-      '<div class="muted" style="margin-bottom:8px">分享链接（点击复制）：</div>' +
+      '<div class="muted" style="margin-bottom:8px">分享链接' + (code ? '（提取码：' + escapeHtml(code) + '）' : '') + '：</div>' +
       '<div style="display:flex;gap:8px;align-items:center"><input id="shareResultUrl" readonly value="' + escapeHtml(url) + '" style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc">' +
-      '<button id="shareResultCopy" class="primary">复制</button></div>' +
-      (code ? '<div class="muted" style="margin-top:10px">提取码：' + escapeHtml(code) + '</div>' : '');
+      '<button id="shareResultCopy" class="primary">复制</button></div>';
   } else {
     headHtml = '<div class="error" style="margin-bottom:8px">分享页生成失败' + (shareError ? '（' + escapeHtml(shareError) + '）' : '') + '，但以下为已解析的直链：</div>';
   }
-  $('shareResultBody').innerHTML = headHtml + directHtml;
+  $('shareResultBody').innerHTML = headHtml + directHtml + bedHtml;
   $('shareResultMask').style.display = 'flex';
   const copyBtn = $('shareResultCopy');
   if (copyBtn) copyBtn.onclick = () => {
@@ -1483,6 +1530,33 @@ async function showShareResult(data, items, shareError) {
     if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
     setStatus('已复制分享链接', 'ok');
   };
+  const copyBedBtn = $('shareResultCopyBed');
+  if (copyBedBtn) copyBedBtn.onclick = () => {
+    const urls = Array.from(document.querySelectorAll('[data-bed-url]')).map((el) => el.value).join('\n');
+    if (navigator.clipboard) navigator.clipboard.writeText(urls).catch(() => {});
+    setStatus('已复制文件床链接', 'ok');
+  };
+  document.querySelectorAll('[data-copy-bed]').forEach((btn) => {
+    btn.onclick = () => {
+      const input = btn.previousElementSibling;
+      if (input && navigator.clipboard) navigator.clipboard.writeText(input.value).catch(() => {});
+      setStatus('已复制文件床链接', 'ok');
+    };
+  });
+  document.querySelectorAll('[data-copy-direct]').forEach((btn) => {
+    btn.onclick = () => {
+      const input = btn.previousElementSibling;
+      if (input && navigator.clipboard) navigator.clipboard.writeText(input.value).catch(() => {});
+      setStatus('已复制下载直链', 'ok');
+    };
+  });
+  document.querySelectorAll('[data-copy-pack]').forEach((btn) => {
+    btn.onclick = () => {
+      const input = btn.previousElementSibling;
+      if (input && navigator.clipboard) navigator.clipboard.writeText(input.value).catch(() => {});
+      setStatus('已复制压缩包直链', 'ok');
+    };
+  });
 }
 $('shareResultClose').onclick = () => { $('shareResultMask').style.display = 'none'; };
 $('shareResultMask').addEventListener('click', (e) => { if (e.target === $('shareResultMask')) $('shareResultMask').style.display = 'none'; });
