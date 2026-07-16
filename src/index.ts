@@ -189,6 +189,44 @@ class WopanClient {
     return this.requestWoHome("ShareFile", param);
   }
 
+  async shareFileDetail(shareId: string, shareCode: string): Promise<JsonObject> {
+    return (await this.requestWoHomeWithBody(
+      "ShareFileDetail",
+      { shareId, shareCode },
+      { secret: true, secretType: "clientSecret", clientId: CLIENT_ID },
+    )) as JsonObject;
+  }
+
+  async resolveShareDownloadUrl(shareId: string, shareCode: string): Promise<{ url: string; name?: string; packed?: boolean }> {
+    const detail = await this.shareFileDetail(shareId, shareCode);
+    const list = collectShareFiles(detail);
+    const isDir = (it: ShareFileEntry): boolean => String(it.type ?? it.fileType ?? "1") === "0";
+    const entryName = (it: ShareFileEntry): string | undefined =>
+      typeof it.name === "string" ? it.name : (typeof it.fileName === "string" ? it.fileName : undefined);
+
+    const files = list.filter((it) => !isDir(it) && (it.fid || it.id));
+    const dirs = list.filter((it) => isDir(it) && (it.fid || it.id));
+
+    if (files.length === 1 && dirs.length === 0) {
+      const file = files[0];
+      const fid = String(file.fid || file.id);
+      const urls = await this.getDownloadUrls([fid]);
+      const url = urls.find((u) => u.fid === fid)?.url || urls[0]?.url;
+      if (!url) throw new HttpError(502, "downloadUrl not found for shared file");
+      return { url, name: entryName(file), packed: false };
+    }
+
+    if (files.length + dirs.length === 0) throw new HttpError(502, "no downloadable file found in share");
+
+    const fileFids = files.map((it) => String(it.fid || it.id));
+    const dirIds = dirs.map((it) => String(it.fid || it.id));
+    const url = await this.getPackDownloadUrl(fileFids, dirIds);
+    const first = files[0] || dirs[0];
+    const baseName = entryName(first);
+    const name = baseName ? `${baseName} 等 ${files.length + dirs.length} 项.zip` : `分享打包_${shareId}.zip`;
+    return { url, name, packed: true };
+  }
+
   async appQueryUser(): Promise<JsonValue> {
     return this.requestApiUser("AppQueryUser", { accessToken: this.accessToken });
   }
@@ -391,7 +429,11 @@ class WopanClient {
 
   private async requestWoHomeWithBody(key: string, param: JsonObject, bodyExtra: JsonObject, retry = true): Promise<JsonValue> {
     const header = calHeader(CHANNEL_WOHOME, key);
-    const body = { ...bodyExtra, param: await encryptParam(this.accessToken, param) };
+    const useClientSecret = bodyExtra.secretType === "clientSecret";
+    const encryptedParam = useClientSecret
+      ? await encryptParamWithKey(CLIENT_SECRET, param)
+      : await encryptParam(this.accessToken, param);
+    const body = { ...bodyExtra, param: encryptedParam };
     const res = await fetch(`${this.baseUrl}/${CHANNEL_WOHOME}/dispatcher`, {
       method: "POST",
       headers: {
@@ -417,7 +459,10 @@ class WopanClient {
     const data = rsp.DATA;
     if (typeof data === "string") {
       if (data.length === 0) return null;
-      return JSON.parse(await decryptParam(this.accessToken, data)) as JsonValue;
+      const decrypted = useClientSecret
+        ? await decryptParamWithKey(CLIENT_SECRET, data)
+        : await decryptParam(this.accessToken, data);
+      return JSON.parse(decrypted) as JsonValue;
     }
     return data ?? null;
   }
@@ -628,6 +673,17 @@ export default {
             };
           }),
         });
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/resolve") {
+        const body = (await safeJson(request)) as JsonObject | null;
+        const raw = body && typeof body.url === "string" ? body.url : "";
+        const codeOverride = body && typeof body.code === "string" ? body.code.trim() : "";
+        const parsed = await parseShareLink(raw);
+        const shareCode = codeOverride || parsed.shareCode;
+        if (!shareCode) throw new HttpError(400, "缺少提取码，请在链接中附带或单独提供提取码");
+        const result = await client.resolveShareDownloadUrl(parsed.shareId, shareCode);
+        return json(result);
       }
 
       if (request.method === "GET" && url.pathname === "/api/proxy-download") {
@@ -1077,6 +1133,28 @@ function indexHtml(): string {
         <button id="loginVerify" class="primary">登录</button>
       </div>
       <div id="loginHint" class="muted">输入手机号，点击发送验证码，验证码会通过短信发送到该手机号。</div>
+    </div>
+  </div>
+</div>
+<button id="resolveFab" title="沃盘直链解析" aria-label="沃盘直链解析" style="position:fixed;right:24px;bottom:24px;width:52px;height:52px;border-radius:50%;border:none;background:#2563eb;color:#fff;box-shadow:0 4px 16px rgba(37,99,235,.4);cursor:pointer;z-index:60;display:flex;align-items:center;justify-content:center;padding:0">
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+</button>
+<div id="resolveMask" class="preview-mask" style="display:none">
+  <div class="preview-box">
+    <div class="preview-head">
+      <span class="file-name">沃盘直链解析</span>
+      <button id="resolveClose" class="abtn">关闭</button>
+    </div>
+    <div class="preview-body">
+      <div class="row" style="margin-bottom:12px">
+        <input id="resolveInput" type="text" autocomplete="off" placeholder="请输入分享链接" style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">
+        <button id="resolveExtract" class="primary">提取</button>
+      </div>
+      <div class="row" style="margin-bottom:12px">
+        <input id="resolveResult" type="text" readonly placeholder="解析后的下载直链" style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">
+        <button id="resolveCopy" class="primary">复制</button>
+      </div>
+      <div id="resolveHint" class="muted">粘贴沃盘分享短链（形如 https://pan.wo.cn/s/XXXX），点击提取即可获取下载直链，无需手动输入提取码。</div>
     </div>
   </div>
 </div>
@@ -1721,6 +1799,39 @@ $('loginVerify').onclick = async () => {
   } catch (e) { setStatus(e.message, 'error'); }
   finally { btn.disabled = false; }
 };
+$('resolveFab').onclick = () => { $('resolveMask').style.display = 'flex'; setTimeout(() => $('resolveInput').focus(), 0); };
+$('resolveClose').onclick = () => { $('resolveMask').style.display = 'none'; };
+$('resolveMask').addEventListener('click', (e) => { if (e.target === $('resolveMask')) $('resolveMask').style.display = 'none'; });
+$('resolveInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('resolveExtract').click(); });
+$('resolveExtract').onclick = async () => {
+  const url = $('resolveInput').value.trim();
+  if (!url) { setStatus('请输入分享链接', 'error'); return; }
+  const btn = $('resolveExtract');
+  btn.disabled = true;
+  const prev = btn.textContent;
+  btn.textContent = '解析中…';
+  try {
+    setStatus('正在解析分享链接…', 'ok');
+    const res = await api('/api/resolve', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    if (!res || !res.url) throw new Error('未能解析出下载直链');
+    $('resolveResult').value = res.url;
+    const label = res.packed ? '打包下载' : '文件';
+    $('resolveHint').textContent = res.name ? (label + '：' + res.name) : '解析成功。';
+    setStatus(res.packed ? '多文件分享，已生成打包直链' : '解析成功', 'ok');
+  } catch (e) {
+    $('resolveResult').value = '';
+    setStatus(e.message, 'error');
+  } finally { btn.disabled = false; btn.textContent = prev; }
+};
+$('resolveCopy').onclick = () => {
+  const v = $('resolveResult').value;
+  if (!v) { setStatus('暂无可复制的直链', 'error'); return; }
+  if (navigator.clipboard) navigator.clipboard.writeText(v).catch(() => {});
+  setStatus('已复制下载直链', 'ok');
+};
 const picker = { stack: [], items: [], action: 'move', ids: [], busy: false };
 function pickerCurrent() { return picker.stack[picker.stack.length - 1]; }
 function openFolderPicker(action, items) {
@@ -1937,6 +2048,102 @@ async function decryptParamWithKey(rawKey: string, content: string): Promise<str
 
 function utf8(value: string): Uint8Array {
   return new TextEncoder().encode(value);
+}
+
+interface ShareFileEntry {
+  fid?: string;
+  id?: string;
+  name?: string;
+  fileName?: string;
+  type?: string | number;
+  fileType?: string | number;
+}
+
+function collectShareFiles(data: JsonValue): ShareFileEntry[] {
+  const out: ShareFileEntry[] = [];
+  const seen = new Set<unknown>();
+  const visit = (v: JsonValue, depth: number): void => {
+    if (!v || typeof v !== "object" || depth > 6 || seen.has(v)) return;
+    seen.add(v);
+    if (Array.isArray(v)) {
+      for (const item of v) visit(item as JsonValue, depth + 1);
+      return;
+    }
+    const obj = v as JsonObject;
+    if (typeof obj.fid === "string" || typeof obj.id === "string") {
+      out.push(obj as ShareFileEntry);
+    }
+    for (const key of ["files", "list", "fileList", "data", "fileVOList", "content", "records", "items"]) {
+      if (key in obj) visit(obj[key] as JsonValue, depth + 1);
+    }
+  };
+  visit(data, 0);
+  return out;
+}
+
+function extractShareParams(target: string): { shareId: string; shareCode: string } {
+  let shareId = "";
+  let shareCode = "";
+  try {
+    const u = new URL(target);
+    shareId = u.searchParams.get("shareId") || "";
+    shareCode = u.searchParams.get("shareCode") || "";
+  } catch {
+    const m = target.match(/shareId=([0-9a-fA-F]{16,40})/);
+    if (m) shareId = m[1];
+    const c = target.match(/shareCode=([0-9a-zA-Z]{2,16})/);
+    if (c) shareCode = c[1];
+  }
+  return { shareId, shareCode };
+}
+
+function isShortShareLink(target: string): boolean {
+  try {
+    const u = new URL(target);
+    return /\/s\/[0-9a-zA-Z]+/.test(u.pathname) && !u.searchParams.get("shareId");
+  } catch {
+    return false;
+  }
+}
+
+async function parseShareLink(raw: string): Promise<{ shareId: string; shareCode: string }> {
+  const input = raw.trim();
+  if (!input) throw new HttpError(400, "missing share link");
+
+  let shareCode = "";
+  let urlPart = input;
+  const codeMatch = input.match(/(?:提取码|提取碼|password|pwd|code)\s*[:：]?\s*([0-9a-zA-Z]{2,16})/);
+  if (codeMatch) {
+    shareCode = codeMatch[1];
+    urlPart = input.slice(0, codeMatch.index).trim() || input;
+  }
+  const urlMatch = urlPart.match(/https?:\/\/[^\s]+/);
+  const target = urlMatch ? urlMatch[0] : urlPart;
+
+  let parsed = extractShareParams(target);
+  if (parsed.shareId) {
+    return { shareId: parsed.shareId, shareCode: parsed.shareCode || shareCode };
+  }
+
+  // Short link (e.g. https://pan.wo.cn/s/XXXX) -> follow redirect to /share_code?shareId=...&shareCode=...
+  if (isShortShareLink(target)) {
+    let location = "";
+    try {
+      const res = await fetch(target, { method: "GET", redirect: "manual", headers: commonHeaders() });
+      location = res.headers.get("location") || "";
+    } catch {
+      throw new HttpError(502, "短链解析失败，无法访问分享链接");
+    }
+    if (location) {
+      parsed = extractShareParams(location);
+      if (parsed.shareId) {
+        return { shareId: parsed.shareId, shareCode: parsed.shareCode || shareCode };
+      }
+    }
+    throw new HttpError(400, "短链未能解析出 shareId，可能已失效或被取消");
+  }
+
+  throw new HttpError(400, "无法从链接中解析出 shareId，请粘贴有效的沃盘分享链接");
 }
 
 function pickString(value: JsonValue, paths: string[]): string | undefined {
