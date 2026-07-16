@@ -580,10 +580,12 @@ export default {
 
       if (request.method === "GET" && url.pathname === "/api/login/status") {
         const { accessToken } = await loadWopanTokens(env);
-        return json({ configured: !!accessToken, phone: "" });
+        const admin = isAdminToken(extractToken(request), env);
+        return json({ configured: !!accessToken, phone: "", admin });
       }
 
       if (request.method === "POST" && url.pathname === "/api/login/send-code") {
+        requireAdmin(request, env);
         const body = (await safeJson(request)) as JsonObject | null;
         const phone = (body && typeof body.phone === "string" && body.phone.trim()) || "";
         if (!/^1\d{10}$/.test(phone)) throw new HttpError(400, "invalid phone number");
@@ -592,6 +594,7 @@ export default {
       }
 
       if (request.method === "POST" && url.pathname === "/api/login/verify") {
+        requireAdmin(request, env);
         const body = (await safeJson(request)) as JsonObject | null;
         const phone = (body && typeof body.phone === "string" && body.phone.trim()) || "";
         const code = (body && typeof body.code === "string" && body.code.trim()) || "";
@@ -831,11 +834,32 @@ function requiredFormString(form: FormData, key: string): string {
   if (typeof value !== "string" || !value) throw new HttpError(400, `missing form field ${key}`);
   return value;
 }
-function requireAuth(request: Request, env: Env): void {
+function appTokens(env: Env): string[] {
   if (!env.APP_TOKEN || env.APP_TOKEN === "change-me") throw new HttpError(500, "APP_TOKEN is not configured");
+  const list = env.APP_TOKEN.split(",").map((t) => t.trim()).filter(Boolean);
+  if (!list.length) throw new HttpError(500, "APP_TOKEN is not configured");
+  return list;
+}
+
+function extractToken(request: Request): string {
   const url = new URL(request.url);
-  const token = request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "") || url.searchParams.get("auth");
-  if (token !== env.APP_TOKEN) throw new HttpError(401, "unauthorized");
+  return request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "") || url.searchParams.get("auth") || "";
+}
+
+function isAdminToken(token: string, env: Env): boolean {
+  const tokens = appTokens(env);
+  return token === tokens[0];
+}
+
+function requireAuth(request: Request, env: Env): void {
+  const tokens = appTokens(env);
+  const token = extractToken(request);
+  if (!tokens.includes(token)) throw new HttpError(401, "unauthorized");
+}
+
+function requireAdmin(request: Request, env: Env): void {
+  const token = extractToken(request);
+  if (!isAdminToken(token, env)) throw new HttpError(403, "仅管理员可执行云盘登录操作");
 }
 
 function required(url: URL, key: string): string {
@@ -1019,7 +1043,7 @@ function indexHtml(): string {
   </div>
   <div class="nav-token">
     <input id="token" type="password" autocomplete="off" placeholder="请输入访问密码">
-    <button id="loginCloudBtn" class="primary" style="height:34px">云盘登录</button>
+    <button id="loginCloudBtn" class="primary" style="height:34px;display:none">云盘登录</button>
   </div>
 </header>
 <main>
@@ -1361,7 +1385,7 @@ async function uploadPartWithRetry(uploadUrl, form, partIndex) {
 }
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 function currentId() { return state.stack[state.stack.length - 1].id; }
-function token() { return $('token').value.trim() || localStorage.getItem('appToken') || ''; }
+function token() { return $('token').value.trim(); }
 async function api(path, init = {}) { const headers = new Headers(init.headers || {}); headers.set('Authorization', 'Bearer ' + token()); const res = await fetch(path, { ...init, headers }); if (!res.ok) { let msg = await res.text(); try { msg = JSON.parse(msg).error || msg; } catch (_) {} throw new Error(msg); } const ct = res.headers.get('Content-Type') || ''; return ct.includes('application/json') ? res.json() : res; }
 async function load(page) {
   if (typeof page === 'number') state.page = page;
@@ -1378,6 +1402,7 @@ async function load(page) {
     if (/unauthorized|401|未授权|访问密码|认证/i.test(e.message)) {
       state.stack = [{ id: '0', name: '根目录' }];
       state.files = [];
+      $('loginCloudBtn').style.display = 'none';
       render();
     }
   } finally { setBusy(false); renderPager(); }
@@ -1747,10 +1772,14 @@ $('shareResultMask').addEventListener('click', (e) => { if (e.target === $('shar
 // ---- Cloud login (phone + SMS) ----
 async function refreshLoginStatus() {
   try {
-    const data = await fetch('/api/login/status').then((r) => r.json());
+    const data = await fetch('/api/login/status', { headers: { 'Authorization': 'Bearer ' + token() } }).then((r) => r.json());
+    $('loginCloudBtn').style.display = data.admin ? '' : 'none';
     $('loginStatus').textContent = data.configured ? '当前已配置云盘令牌，重新登录将覆盖。' : '尚未配置云盘令牌。';
+    return !!data.admin;
   } catch (_) {
+    $('loginCloudBtn').style.display = 'none';
     $('loginStatus').textContent = '';
+    return false;
   }
 }
 $('loginCloudBtn').onclick = () => { refreshLoginStatus(); $('loginMask').style.display = 'flex'; };
@@ -1764,7 +1793,7 @@ $('loginSendCode').onclick = async () => {
   try {
     setModalStatus('loginStatusBar', '正在发送验证码…', 'ok', false);
     const res = await fetch('/api/login/send-code', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
       body: JSON.stringify({ phone }),
     });
     if (!res.ok) { let m = await res.text(); try { m = JSON.parse(m).error || m; } catch (_) {} throw new Error(m); }
@@ -1793,7 +1822,7 @@ $('loginVerify').onclick = async () => {
   try {
     setModalStatus('loginStatusBar', '正在登录…', 'ok', false);
     const res = await fetch('/api/login/verify', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
       body: JSON.stringify({ phone, code }),
     });
     if (!res.ok) { let m = await res.text(); try { m = JSON.parse(m).error || m; } catch (_) {} throw new Error(m); }
@@ -1947,12 +1976,13 @@ function formatTime(value) {
 function escapeHtml(v) { return String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function saveTokenFromNav() {
   const v = $('token').value.trim();
-  if (!v) return;
+  if (!v) { try { localStorage.removeItem('appToken'); } catch (_) {} }
   load();
+  refreshLoginStatus();
 }
 $('token').addEventListener('blur', saveTokenFromNav);
 $('token').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('token').blur(); });
-if ($('token').value.trim()) load();
+if ($('token').value.trim()) { load(); refreshLoginStatus(); }
 </script>
 </body>
 </html>`;
