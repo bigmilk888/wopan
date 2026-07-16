@@ -70,5 +70,19 @@ const clip = await page.evaluate(async () => { try { return await navigator.clip
 if (!clip.includes("pan.wo.cn")) throw new Error("Direct copy did not copy a url: " + clip);
 console.log("DIRECT COPY WORKS OK");
 
+// 7) copy feedback message shows at the BOTTOM of the modal (not the top page status)
+await page.waitForFunction(() => {
+  const el = document.getElementById("shareResultStatus");
+  return el && el.textContent && el.textContent.includes("已复制");
+}, { timeout: 3000 });
+const modalStatus = await page.locator("#shareResultStatus").innerText();
+const inModal = await page.evaluate(() => {
+  const box = document.querySelector("#shareResultMask .preview-box");
+  const st = document.getElementById("shareResultStatus");
+  return box && st && box.contains(st);
+});
+if (!inModal) throw new Error("status element not inside modal");
+console.log("MODAL BOTTOM STATUS OK:", modalStatus);
+
 console.log("PASS: share modal layout optimized");
 await b.close();

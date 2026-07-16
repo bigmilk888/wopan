@@ -56,6 +56,20 @@ const hint = await page.locator("#resolveHint").innerText();
 if (!hint.includes("打包下载")) throw new Error("expected 打包下载 hint, got: " + hint);
 console.log("RESOLVE MULTI-FILE PACK OK ->", packed.slice(0, 60) + "...");
 
+// Copy -> feedback shows at MODAL BOTTOM (#resolveStatus inside modal), not top page status
+await page.click("#resolveCopy");
+await page.waitForFunction(() => {
+  const el = document.getElementById("resolveStatus");
+  return el && el.textContent && el.textContent.includes("已复制");
+}, { timeout: 3000 });
+const rStatusInModal = await page.evaluate(() => {
+  const box = document.querySelector("#resolveMask .preview-box");
+  const st = document.getElementById("resolveStatus");
+  return box && st && box.contains(st);
+});
+if (!rStatusInModal) throw new Error("resolve status not inside modal");
+console.log("RESOLVE MODAL BOTTOM STATUS OK:", await page.locator("#resolveStatus").innerText());
+
 // Close via mask
 await page.click("#resolveClose");
 await page.waitForSelector("#resolveMask", { state: "hidden", timeout: 5000 });

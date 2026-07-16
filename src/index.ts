@@ -1114,6 +1114,7 @@ function indexHtml(): string {
       <button id="shareResultClose" class="abtn">关闭</button>
     </div>
     <div id="shareResultBody" class="preview-body"></div>
+    <div id="shareResultStatus" class="status" style="margin:0;padding:10px 16px;border-top:1px solid #eef1f5;min-height:18px"></div>
   </div>
 </div>
 <div id="loginMask" class="preview-mask" style="display:none">
@@ -1134,6 +1135,7 @@ function indexHtml(): string {
       </div>
       <div id="loginHint" class="muted">输入手机号，点击发送验证码，验证码会通过短信发送到该手机号。</div>
     </div>
+    <div id="loginStatusBar" class="status" style="margin:0;padding:10px 16px;border-top:1px solid #eef1f5;min-height:18px"></div>
   </div>
 </div>
 <button id="resolveFab" title="沃盘直链解析" aria-label="沃盘直链解析" style="position:fixed;right:24px;bottom:24px;width:52px;height:52px;border-radius:50%;border:none;background:#2563eb;color:#fff;box-shadow:0 4px 16px rgba(37,99,235,.4);cursor:pointer;z-index:60;display:flex;align-items:center;justify-content:center;padding:0">
@@ -1156,6 +1158,7 @@ function indexHtml(): string {
       </div>
       <div id="resolveHint" class="muted">粘贴沃盘分享短链（形如 https://pan.wo.cn/s/XXXX），点击提取即可获取下载直链，无需手动输入提取码。</div>
     </div>
+    <div id="resolveStatus" class="status" style="margin:0;padding:10px 16px;border-top:1px solid #eef1f5;min-height:18px"></div>
   </div>
 </div>
 <script>
@@ -1703,42 +1706,43 @@ async function showShareResult(data, items, shareError, bulk = false) {
   }
   $('shareResultBody').innerHTML = headHtml + directHtml + bedHtml;
   $('shareResultMask').style.display = 'flex';
+  setShareStatus('');
   const copyBtn = $('shareResultCopy');
   if (copyBtn) copyBtn.onclick = () => {
     const text = $('shareResultUrl').value;
     if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
-    setStatus('已复制分享链接', 'ok');
+    setShareStatus('已复制分享链接', 'ok');
   };
   const copyBedBtn = $('shareResultCopyBed');
   if (copyBedBtn) copyBedBtn.onclick = () => {
     const urls = Array.from(document.querySelectorAll('[data-bed-url]')).map((el) => el.value).join('\n');
     if (navigator.clipboard) navigator.clipboard.writeText(urls).catch(() => {});
-    setStatus('已复制文件床链接', 'ok');
+    setShareStatus('已复制文件床链接', 'ok');
   };
   document.querySelectorAll('[data-copy-bed]').forEach((btn) => {
     btn.onclick = () => {
       const input = btn.previousElementSibling;
       if (input && navigator.clipboard) navigator.clipboard.writeText(input.value).catch(() => {});
-      setStatus('已复制文件床链接', 'ok');
+      setShareStatus('已复制文件床链接', 'ok');
     };
   });
   document.querySelectorAll('[data-copy-direct]').forEach((btn) => {
     btn.onclick = () => {
       const input = btn.previousElementSibling;
       if (input && navigator.clipboard) navigator.clipboard.writeText(input.value).catch(() => {});
-      setStatus('已复制下载直链', 'ok');
+      setShareStatus('已复制下载直链', 'ok');
     };
   });
   document.querySelectorAll('[data-copy-pack]').forEach((btn) => {
     btn.onclick = () => {
       const input = btn.previousElementSibling;
       if (input && navigator.clipboard) navigator.clipboard.writeText(input.value).catch(() => {});
-      setStatus('已复制压缩包直链', 'ok');
+      setShareStatus('已复制压缩包直链', 'ok');
     };
   });
 }
-$('shareResultClose').onclick = () => { $('shareResultMask').style.display = 'none'; };
-$('shareResultMask').addEventListener('click', (e) => { if (e.target === $('shareResultMask')) $('shareResultMask').style.display = 'none'; });
+$('shareResultClose').onclick = () => { $('shareResultMask').style.display = 'none'; setShareStatus(''); };
+$('shareResultMask').addEventListener('click', (e) => { if (e.target === $('shareResultMask')) { $('shareResultMask').style.display = 'none'; setShareStatus(''); } });
 
 // ---- Cloud login (phone + SMS) ----
 async function refreshLoginStatus() {
@@ -1750,21 +1754,21 @@ async function refreshLoginStatus() {
   }
 }
 $('loginCloudBtn').onclick = () => { refreshLoginStatus(); $('loginMask').style.display = 'flex'; };
-$('loginClose').onclick = () => { $('loginMask').style.display = 'none'; };
-$('loginMask').addEventListener('click', (e) => { if (e.target === $('loginMask')) $('loginMask').style.display = 'none'; });
+$('loginClose').onclick = () => { $('loginMask').style.display = 'none'; setModalStatus('loginStatusBar', ''); };
+$('loginMask').addEventListener('click', (e) => { if (e.target === $('loginMask')) { $('loginMask').style.display = 'none'; setModalStatus('loginStatusBar', ''); } });
 $('loginSendCode').onclick = async () => {
   const phone = $('loginPhone').value.trim();
-  if (!/^1\d{10}$/.test(phone)) { setStatus('请输入正确的手机号', 'error'); return; }
+  if (!/^1\d{10}$/.test(phone)) { setModalStatus('loginStatusBar', '请输入正确的手机号', 'error'); return; }
   const btn = $('loginSendCode');
   btn.disabled = true;
   try {
-    setStatus('正在发送验证码…', 'ok');
+    setModalStatus('loginStatusBar', '正在发送验证码…', 'ok', false);
     const res = await fetch('/api/login/send-code', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ phone }),
     });
     if (!res.ok) { let m = await res.text(); try { m = JSON.parse(m).error || m; } catch (_) {} throw new Error(m); }
-    setStatus('验证码已发送，请查收短信', 'ok');
+    setModalStatus('loginStatusBar', '验证码已发送，请查收短信', 'ok');
     $('loginHint').textContent = '验证码已发送至 ' + phone + '，请填入后点击登录。';
     let left = 60;
     btn.textContent = left + ' 秒后重发';
@@ -1774,7 +1778,7 @@ $('loginSendCode').onclick = async () => {
       else btn.textContent = left + ' 秒后重发';
     }, 1000);
   } catch (e) {
-    setStatus(e.message, 'error');
+    setModalStatus('loginStatusBar', e.message, 'error');
     btn.disabled = false;
     btn.textContent = '发送验证码';
   }
@@ -1782,12 +1786,12 @@ $('loginSendCode').onclick = async () => {
 $('loginVerify').onclick = async () => {
   const phone = $('loginPhone').value.trim();
   const code = $('loginCode').value.trim();
-  if (!/^1\d{10}$/.test(phone)) { setStatus('请输入正确的手机号', 'error'); return; }
-  if (!code) { setStatus('请输入验证码', 'error'); return; }
+  if (!/^1\d{10}$/.test(phone)) { setModalStatus('loginStatusBar', '请输入正确的手机号', 'error'); return; }
+  if (!code) { setModalStatus('loginStatusBar', '请输入验证码', 'error'); return; }
   const btn = $('loginVerify');
   btn.disabled = true;
   try {
-    setStatus('正在登录…', 'ok');
+    setModalStatus('loginStatusBar', '正在登录…', 'ok', false);
     const res = await fetch('/api/login/verify', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ phone, code }),
@@ -1796,22 +1800,22 @@ $('loginVerify').onclick = async () => {
     setStatus('云盘登录成功', 'ok');
     $('loginMask').style.display = 'none';
     await load();
-  } catch (e) { setStatus(e.message, 'error'); }
+  } catch (e) { setModalStatus('loginStatusBar', e.message, 'error'); }
   finally { btn.disabled = false; }
 };
 $('resolveFab').onclick = () => { $('resolveMask').style.display = 'flex'; setTimeout(() => $('resolveInput').focus(), 0); };
-$('resolveClose').onclick = () => { $('resolveMask').style.display = 'none'; };
-$('resolveMask').addEventListener('click', (e) => { if (e.target === $('resolveMask')) $('resolveMask').style.display = 'none'; });
+$('resolveClose').onclick = () => { $('resolveMask').style.display = 'none'; setModalStatus('resolveStatus', ''); };
+$('resolveMask').addEventListener('click', (e) => { if (e.target === $('resolveMask')) { $('resolveMask').style.display = 'none'; setModalStatus('resolveStatus', ''); } });
 $('resolveInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('resolveExtract').click(); });
 $('resolveExtract').onclick = async () => {
   const url = $('resolveInput').value.trim();
-  if (!url) { setStatus('请输入分享链接', 'error'); return; }
+  if (!url) { setModalStatus('resolveStatus', '请输入分享链接', 'error'); return; }
   const btn = $('resolveExtract');
   btn.disabled = true;
   const prev = btn.textContent;
   btn.textContent = '解析中…';
   try {
-    setStatus('正在解析分享链接…', 'ok');
+    setModalStatus('resolveStatus', '正在解析分享链接…', 'ok', false);
     const res = await api('/api/resolve', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url }),
@@ -1820,17 +1824,17 @@ $('resolveExtract').onclick = async () => {
     $('resolveResult').value = res.url;
     const label = res.packed ? '打包下载' : '文件';
     $('resolveHint').textContent = res.name ? (label + '：' + res.name) : '解析成功。';
-    setStatus(res.packed ? '多文件分享，已生成打包直链' : '解析成功', 'ok');
+    setModalStatus('resolveStatus', res.packed ? '多文件分享，已生成打包直链' : '解析成功', 'ok');
   } catch (e) {
     $('resolveResult').value = '';
-    setStatus(e.message, 'error');
+    setModalStatus('resolveStatus', e.message, 'error');
   } finally { btn.disabled = false; btn.textContent = prev; }
 };
 $('resolveCopy').onclick = () => {
   const v = $('resolveResult').value;
-  if (!v) { setStatus('暂无可复制的直链', 'error'); return; }
+  if (!v) { setModalStatus('resolveStatus', '暂无可复制的直链', 'error'); return; }
   if (navigator.clipboard) navigator.clipboard.writeText(v).catch(() => {});
-  setStatus('已复制下载直链', 'ok');
+  setModalStatus('resolveStatus', '已复制下载直链', 'ok');
 };
 const picker = { stack: [], items: [], action: 'move', ids: [], busy: false };
 function pickerCurrent() { return picker.stack[picker.stack.length - 1]; }
@@ -1920,6 +1924,16 @@ function iconForFile(file, isDir) {
 }
 function setBusy(value) { document.querySelectorAll('button').forEach(b => b.disabled = value); $('backBtn').disabled = value || state.stack.length <= 1; }
 function setStatus(text, type) { $('status').textContent = text || ''; $('status').className = 'status ' + (type || ''); }
+const modalStatusTimers = {};
+function setModalStatus(id, text, type, autoClear) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'status ' + (type || '');
+  if (modalStatusTimers[id]) { clearTimeout(modalStatusTimers[id]); modalStatusTimers[id] = null; }
+  if (text && autoClear !== false) modalStatusTimers[id] = setTimeout(() => { el.textContent = ''; el.className = 'status'; }, 4000);
+}
+function setShareStatus(text, type) { setModalStatus('shareResultStatus', text, type); }
 function formatSize(n) { if (!n) return '0 B'; const units = ['B','KB','MB','GB']; let i = 0; while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + ' ' + units[i]; }
 function formatTime(value) {
   const raw = String(value || '');

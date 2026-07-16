@@ -25,14 +25,20 @@ const boxW = await page.locator("#loginMask .preview-box").evaluate((el) => el.g
 if (boxW > 600) throw new Error("Login modal too wide: " + boxW);
 console.log("MODAL WIDTH OK:", Math.round(boxW));
 
-// invalid phone -> client-side error, no request sent, send button NOT disabled
+// invalid phone -> client-side error shown at MODAL BOTTOM, no request sent, send button NOT disabled
 await page.fill("#loginPhone", "123");
 await page.click("#loginSendCode");
-await page.waitForFunction(() => { const s = document.getElementById("status"); return !!s && s.classList.contains("error"); }, undefined, { timeout: 5000 });
-const errText = await page.locator("#status").textContent();
+await page.waitForFunction(() => { const s = document.getElementById("loginStatusBar"); return !!s && s.classList.contains("error"); }, undefined, { timeout: 5000 });
+const errText = await page.locator("#loginStatusBar").textContent();
 if (!/手机号/.test(errText)) throw new Error("Expected phone-number error, got: " + errText);
+const errInModal = await page.evaluate(() => {
+  const box = document.querySelector("#loginMask .preview-box");
+  const st = document.getElementById("loginStatusBar");
+  return box && st && box.contains(st);
+});
+if (!errInModal) throw new Error("login status not inside modal");
 if (await page.locator("#loginSendCode").isDisabled()) throw new Error("Send button should NOT be disabled on invalid-phone guard");
-console.log("INVALID PHONE GUARD OK:", errText);
+console.log("INVALID PHONE GUARD (MODAL BOTTOM) OK:", errText);
 
 // status text reflects configured state
 const statusText = await page.locator("#loginStatus").textContent();
