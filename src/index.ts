@@ -1219,7 +1219,7 @@ async function doBulkShare(days) {
       body: JSON.stringify({ items: sel.map((it) => ({ id: it.id, type: it.type })), days }),
     });
   } catch (err) { shareError = err.message; }
-  showShareResult(data, sel, shareError);
+  showShareResult(data, sel, shareError, true);
   setBusy(false);
 }
 $('previewClose').onclick = closePreview;
@@ -1550,7 +1550,7 @@ function showFileDetail(file) {
 }
 $('detailClose').onclick = () => { $('detailMask').style.display = 'none'; };
 $('detailMask').addEventListener('click', (e) => { if (e.target === $('detailMask')) $('detailMask').style.display = 'none'; });
-async function showShareResult(data, items, shareError) {
+async function showShareResult(data, items, shareError, bulk = false) {
   const url = (data && data.shareUrl) || '';
   const code = (data && data.shareCode) || '';
   const all = items || [];
@@ -1558,7 +1558,7 @@ async function showShareResult(data, items, shareError) {
   const folders = all.filter((it) => Number(it.type) === 0);
   let directHtml = '';
   let bedHtml = '';
-  if (files.length) {
+  if (!bulk && files.length) {
     try {
       const res = await api('/api/direct', {
         method: 'POST',
