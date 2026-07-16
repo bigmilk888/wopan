@@ -50,6 +50,9 @@ const CHANNEL_WOCLOUD = "wocloud";
 const CHANNEL_API_USER = "api-user";
 const CLIENT_ID = "1001000021";
 const CLIENT_SECRET = "XFmi9GS2hzk98jGX";
+// H5 web login (phone + SMS) uses a separate client id/secret pair.
+const LOGIN_CLIENT_ID = "1001000035";
+const LOGIN_CLIENT_SECRET = "iELf0UL07o6I8eRK";
 const APP_ID = "10000001";
 const BASE_URL = "https://panservice.mail.wo.cn";
 const ZONE_URL = "https://tjupload.pan.wo.cn";
@@ -457,6 +460,55 @@ class WopanClient {
   }
 }
 
+/**
+ * H5 web login (phone + SMS) against panservice.mail.wo.cn.
+ * Step 1: send SMS code via the dedicated sendMessageCodeBase endpoint.
+ * Step 2: verify via api-user/dispatcher with LoginByMobileV2.
+ * Both use the H5 client id/secret (1001000035 / iELf0UL07o6I8eRK) and the shared IV.
+ */
+async function wopanSendSmsCode(env: Env, phone: string): Promise<void> {
+  const param = await encryptParamWithKey(LOGIN_CLIENT_SECRET, { operateType: "1", phone });
+  const res = await fetch(`${BASE_URL}/${CHANNEL_API_USER}/sendMessageCodeBase`, {
+    method: "POST",
+    headers: {
+      ...commonHeaders(),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ func: "app_send", clientId: LOGIN_CLIENT_ID, param }),
+  });
+  const payload = (await parseJson(res, "wopan send sms code failed")) as JsonObject;
+  if (payload.STATUS !== "200") throw new HttpError(502, `wopan status ${payload.STATUS}: ${payload.MSG || ""}`);
+  const rsp = payload.RSP as JsonObject | undefined;
+  if (rsp && rsp.RSP_CODE && rsp.RSP_CODE !== "0000") throw new HttpError(502, `wopan rsp ${rsp.RSP_CODE}: ${rsp.RSP_DESC || ""}`);
+}
+
+async function wopanLoginVerify(env: Env, phone: string, smsCode: string): Promise<JsonValue> {
+  const param = await encryptParamWithKey(LOGIN_CLIENT_SECRET, {
+    clientSecret: LOGIN_CLIENT_SECRET,
+    phone,
+    smsCode,
+  });
+  const header = calHeader(CHANNEL_API_USER, "LoginByMobileV2");
+  const body = {
+    clientId: LOGIN_CLIENT_ID,
+    param,
+  };
+  const res = await fetch(`${BASE_URL}/${CHANNEL_API_USER}/dispatcher`, {
+    method: "POST",
+    headers: {
+      ...commonHeaders(),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ header, body }),
+  });
+  const payload = (await parseJson(res, "wopan login verify failed")) as JsonObject;
+  if (payload.STATUS !== "200") throw new HttpError(502, `wopan status ${payload.STATUS}: ${payload.MSG || ""}`);
+  const rsp = payload.RSP as JsonObject | undefined;
+  if (!rsp) throw new HttpError(502, "missing RSP in wopan login response");
+  if (rsp.RSP_CODE !== "0000") throw new HttpError(502, `wopan rsp ${rsp.RSP_CODE}: ${rsp.RSP_DESC || ""}`);
+  return rsp.DATA ?? null;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
@@ -479,6 +531,33 @@ export default {
           return streamResponse(upstream, false, name);
         }
         return redirectNoReferrer(normalizeRedirectUrl(await client.getDownloadUrl(fid)));
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/login/status") {
+        const { accessToken } = await loadWopanTokens(env);
+        return json({ configured: !!accessToken, phone: "" });
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/login/send-code") {
+        const body = (await safeJson(request)) as JsonObject | null;
+        const phone = (body && typeof body.phone === "string" && body.phone.trim()) || "";
+        if (!/^1\d{10}$/.test(phone)) throw new HttpError(400, "invalid phone number");
+        await wopanSendSmsCode(env, phone);
+        return json({ ok: true });
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/login/verify") {
+        const body = (await safeJson(request)) as JsonObject | null;
+        const phone = (body && typeof body.phone === "string" && body.phone.trim()) || "";
+        const code = (body && typeof body.code === "string" && body.code.trim()) || "";
+        if (!/^1\d{10}$/.test(phone)) throw new HttpError(400, "invalid phone number");
+        if (!code) throw new HttpError(400, "missing code");
+        const data = (await wopanLoginVerify(env, phone, code)) as JsonObject;
+        const accessToken = pickString(data, ["accessToken", "access_token", "token", "Token"]) || "";
+        const refreshToken = pickString(data, ["refreshToken", "refresh_token"]) || "";
+        if (!accessToken) throw new HttpError(502, "login response missing accessToken: " + JSON.stringify(data));
+        await saveWopanTokens(env, accessToken, refreshToken);
+        return json({ ok: true, accessToken, refreshToken });
       }
 
       requireAuth(request, env);
@@ -845,6 +924,7 @@ function indexHtml(): string {
     tr.row-dir { cursor: pointer; }
     .preview-mask { position: fixed; inset: 0; background: rgba(15,23,42,.55); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 24px; }
     .preview-box { background: #fff; border-radius: 10px; width: min(960px, 100%); max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; }
+#loginMask .preview-box { width: min(480px, 100%); }
     .preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #edf1f5; }
     .preview-body { padding: 16px; overflow: auto; flex: 1; }
     .preview-body img,     .preview-body video { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; border-radius: 6px; }
@@ -883,6 +963,7 @@ function indexHtml(): string {
   </div>
   <div class="nav-token">
     <input id="token" type="password" autocomplete="off" placeholder="请输入访问密码">
+    <button id="loginCloudBtn" class="primary" style="height:34px">云盘登录</button>
   </div>
 </header>
 <main>
@@ -977,6 +1058,26 @@ function indexHtml(): string {
       <button id="shareResultClose" class="abtn">关闭</button>
     </div>
     <div id="shareResultBody" class="preview-body"></div>
+  </div>
+</div>
+<div id="loginMask" class="preview-mask" style="display:none">
+  <div class="preview-box">
+    <div class="preview-head">
+      <span class="file-name">联通云盘登录</span>
+      <button id="loginClose" class="abtn">关闭</button>
+    </div>
+    <div class="preview-body">
+      <div id="loginStatus" class="muted" style="margin-bottom:12px"></div>
+      <div class="row" style="margin-bottom:10px">
+        <input id="loginPhone" type="tel" inputmode="numeric" autocomplete="off" placeholder="手机号" style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">
+        <button id="loginSendCode" class="primary">发送验证码</button>
+      </div>
+      <div class="row" style="margin-bottom:12px">
+        <input id="loginCode" type="text" inputmode="numeric" autocomplete="off" placeholder="短信验证码" style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">
+        <button id="loginVerify" class="primary">登录</button>
+      </div>
+      <div id="loginHint" class="muted">输入手机号，点击发送验证码，验证码会通过短信发送到该手机号。</div>
+    </div>
   </div>
 </div>
 <script>
@@ -1560,6 +1661,66 @@ async function showShareResult(data, items, shareError) {
 }
 $('shareResultClose').onclick = () => { $('shareResultMask').style.display = 'none'; };
 $('shareResultMask').addEventListener('click', (e) => { if (e.target === $('shareResultMask')) $('shareResultMask').style.display = 'none'; });
+
+// ---- Cloud login (phone + SMS) ----
+async function refreshLoginStatus() {
+  try {
+    const data = await fetch('/api/login/status').then((r) => r.json());
+    $('loginStatus').textContent = data.configured ? '当前已配置云盘令牌，重新登录将覆盖。' : '尚未配置云盘令牌。';
+  } catch (_) {
+    $('loginStatus').textContent = '';
+  }
+}
+$('loginCloudBtn').onclick = () => { refreshLoginStatus(); $('loginMask').style.display = 'flex'; };
+$('loginClose').onclick = () => { $('loginMask').style.display = 'none'; };
+$('loginMask').addEventListener('click', (e) => { if (e.target === $('loginMask')) $('loginMask').style.display = 'none'; });
+$('loginSendCode').onclick = async () => {
+  const phone = $('loginPhone').value.trim();
+  if (!/^1\d{10}$/.test(phone)) { setStatus('请输入正确的手机号', 'error'); return; }
+  const btn = $('loginSendCode');
+  btn.disabled = true;
+  try {
+    setStatus('正在发送验证码…', 'ok');
+    const res = await fetch('/api/login/send-code', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone }),
+    });
+    if (!res.ok) { let m = await res.text(); try { m = JSON.parse(m).error || m; } catch (_) {} throw new Error(m); }
+    setStatus('验证码已发送，请查收短信', 'ok');
+    $('loginHint').textContent = '验证码已发送至 ' + phone + '，请填入后点击登录。';
+    let left = 60;
+    btn.textContent = left + ' 秒后重发';
+    const timer = setInterval(() => {
+      left -= 1;
+      if (left <= 0) { clearInterval(timer); btn.disabled = false; btn.textContent = '发送验证码'; }
+      else btn.textContent = left + ' 秒后重发';
+    }, 1000);
+  } catch (e) {
+    setStatus(e.message, 'error');
+    btn.disabled = false;
+    btn.textContent = '发送验证码';
+  }
+};
+$('loginVerify').onclick = async () => {
+  const phone = $('loginPhone').value.trim();
+  const code = $('loginCode').value.trim();
+  if (!/^1\d{10}$/.test(phone)) { setStatus('请输入正确的手机号', 'error'); return; }
+  if (!code) { setStatus('请输入验证码', 'error'); return; }
+  const btn = $('loginVerify');
+  btn.disabled = true;
+  try {
+    setStatus('正在登录…', 'ok');
+    const res = await fetch('/api/login/verify', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone, code }),
+    });
+    if (!res.ok) { let m = await res.text(); try { m = JSON.parse(m).error || m; } catch (_) {} throw new Error(m); }
+    setStatus('云盘登录成功', 'ok');
+    $('loginMask').style.display = 'none';
+    await load();
+  } catch (e) { setStatus(e.message, 'error'); }
+  finally { btn.disabled = false; }
+};
 const picker = { stack: [], items: [], action: 'move', ids: [], busy: false };
 function pickerCurrent() { return picker.stack[picker.stack.length - 1]; }
 function openFolderPicker(action, items) {

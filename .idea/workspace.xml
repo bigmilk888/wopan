@@ -4,10 +4,7 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="e17d355a-1423-42bd-9e04-08895af6533f" name="Changes" comment="feat:预览功能支持对音频文件在线预览">
-      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/index.ts" beforeDir="false" afterPath="$PROJECT_DIR$/src/index.ts" afterDir="false" />
-    </list>
+    <list default="true" id="e17d355a-1423-42bd-9e04-08895af6533f" name="Changes" comment="feat:新增文件床功能&#10;登录用户可分享文件床链接，通过此链接访问不会校验访问密码，可直接嵌入文档(如markdown)中" />
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
     <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
@@ -69,7 +66,7 @@
       <workItem from="1784094994731" duration="179000" />
       <workItem from="1784109555469" duration="114000" />
       <workItem from="1784171008719" duration="15000" />
-      <workItem from="1784181432637" duration="301000" />
+      <workItem from="1784181432637" duration="374000" />
     </task>
     <task id="LOCAL-00001" summary="1、优化分页参数，分页组件信息展示&#10;2、给网站加上logo">
       <option name="closed" value="true" />
@@ -103,7 +100,15 @@
       <option name="project" value="LOCAL" />
       <updated>1784109615640</updated>
     </task>
-    <option name="localTasksCounter" value="5" />
+    <task id="LOCAL-00005" summary="feat:新增文件床功能&#10;登录用户可分享文件床链接，通过此链接访问不会校验访问密码，可直接嵌入文档(如markdown)中">
+      <option name="closed" value="true" />
+      <created>1784181778634</created>
+      <option name="number" value="00005" />
+      <option name="presentableId" value="LOCAL-00005" />
+      <option name="project" value="LOCAL" />
+      <updated>1784181778634</updated>
+    </task>
+    <option name="localTasksCounter" value="6" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -137,6 +142,7 @@
     <MESSAGE value="优化分享直链；分享文件夹或批量分享时，返回压缩文件下载直链" />
     <MESSAGE value="fix:访问密码更改错误时提示未授权" />
     <MESSAGE value="feat:预览功能支持对音频文件在线预览" />
-    <option name="LAST_COMMIT_MESSAGE" value="feat:预览功能支持对音频文件在线预览" />
+    <MESSAGE value="feat:新增文件床功能&#10;登录用户可分享文件床链接，通过此链接访问不会校验访问密码，可直接嵌入文档(如markdown)中" />
+    <option name="LAST_COMMIT_MESSAGE" value="feat:新增文件床功能&#10;登录用户可分享文件床链接，通过此链接访问不会校验访问密码，可直接嵌入文档(如markdown)中" />
   </component>
 </project>
