@@ -4,10 +4,8 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="e17d355a-1423-42bd-9e04-08895af6533f" name="Changes" comment="feat:更新访问密码控制功能；限制云盘登录功能使用&#10;APP_TOKEN变为多个密码以逗号组成的数组，第一个密码为管理员密码，云盘登录功能限制为管理员使用">
-      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/index.ts" beforeDir="false" afterPath="$PROJECT_DIR$/src/index.ts" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/admin-login-restrict.mjs" beforeDir="false" afterPath="$PROJECT_DIR$/tests/admin-login-restrict.mjs" afterDir="false" />
+    <list default="true" id="e17d355a-1423-42bd-9e04-08895af6533f" name="Changes" comment="perf: 优化视频预览加载性能">
+      <change beforePath="$PROJECT_DIR$/.gitignore" beforeDir="false" afterPath="$PROJECT_DIR$/.gitignore" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -15,7 +13,23 @@
     <option name="LAST_RESOLUTION" value="IGNORE" />
   </component>
   <component name="Git.Settings">
+    <option name="RECENT_BRANCH_BY_REPOSITORY">
+      <map>
+        <entry key="$PROJECT_DIR$" value="eecc1c206cb3739abbd05f1f1659145bf337bddb" />
+      </map>
+    </option>
     <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
+    <option name="RESET_MODE" value="SOFT" />
+  </component>
+  <component name="GitRewordedCommitMessages">
+    <option name="commitMessagesMapping">
+      <RewordedCommitMessageMapping>
+        <option name="originalMessage" value="feat:更新README.md、更新gitignore" />
+        <option name="rewordedMessage" value="chore:更新README.md、更新gitignore" />
+      </RewordedCommitMessageMapping>
+    </option>
+    <option name="currentCommit" value="1" />
+    <option name="onto" value="eecc1c206cb3739abbd05f1f1659145bf337bddb" />
   </component>
   <component name="MavenImportPreferences">
     <option name="generalSettings">
@@ -43,7 +57,7 @@
     &quot;node.js.selected.package.eslint&quot;: &quot;(autodetect)&quot;,
     &quot;node.js.selected.package.tslint&quot;: &quot;(autodetect)&quot;,
     &quot;nodejs_package_manager_path&quot;: &quot;npm&quot;,
-    &quot;ts.external.directory.path&quot;: &quot;D:\\test\\node_modules\\typescript\\lib&quot;,
+    &quot;ts.external.directory.path&quot;: &quot;D:\\IntelliJ_IDEA\\plugins\\javascript-plugin\\jsLanguageServicesImpl\\external&quot;,
     &quot;vue.rearranger.settings.migration&quot;: &quot;true&quot;
   }
 }</component>
@@ -73,7 +87,13 @@
       <workItem from="1784181432637" duration="374000" />
       <workItem from="1784186611834" duration="160000" />
       <workItem from="1784191651596" duration="757000" />
-      <workItem from="1784194661652" duration="1169000" />
+      <workItem from="1784194661652" duration="1362000" />
+      <workItem from="1784251929525" duration="4443000" />
+      <workItem from="1784259798592" duration="176000" />
+      <workItem from="1784271528331" duration="2370000" />
+      <workItem from="1784510211207" duration="114000" />
+      <workItem from="1784510696658" duration="186000" />
+      <workItem from="1784510892769" duration="3153000" />
     </task>
     <task id="LOCAL-00001" summary="1、优化分页参数，分页组件信息展示&#10;2、给网站加上logo">
       <option name="closed" value="true" />
@@ -147,7 +167,79 @@
       <option name="project" value="LOCAL" />
       <updated>1784194784330</updated>
     </task>
-    <option name="localTasksCounter" value="10" />
+    <task id="LOCAL-00010" summary="feat:安全加固，避免不必要的信息泄露&#10;1、SIGN_PARAM 未配置时报错，不用空回退&#10;2、/api/login/verify 不再返回 token&#10;3、streamResponse/zip 响应头白名单化">
+      <option name="closed" value="true" />
+      <created>1784195902016</created>
+      <option name="number" value="00010" />
+      <option name="presentableId" value="LOCAL-00010" />
+      <option name="project" value="LOCAL" />
+      <updated>1784195902016</updated>
+    </task>
+    <task id="LOCAL-00011" summary="feat:更新README.md、更新gitignore">
+      <option name="closed" value="true" />
+      <created>1784252433900</created>
+      <option name="number" value="00011" />
+      <option name="presentableId" value="LOCAL-00011" />
+      <option name="project" value="LOCAL" />
+      <updated>1784252433900</updated>
+    </task>
+    <task id="LOCAL-00012" summary="feat:更新README.md、更新gitignore">
+      <option name="closed" value="true" />
+      <created>1784252566571</created>
+      <option name="number" value="00012" />
+      <option name="presentableId" value="LOCAL-00012" />
+      <option name="project" value="LOCAL" />
+      <updated>1784252566571</updated>
+    </task>
+    <task id="LOCAL-00013" summary="feat:更新README.md、更新gitignore">
+      <option name="closed" value="true" />
+      <created>1784252988087</created>
+      <option name="number" value="00013" />
+      <option name="presentableId" value="LOCAL-00013" />
+      <option name="project" value="LOCAL" />
+      <updated>1784252988087</updated>
+    </task>
+    <task id="LOCAL-00014" summary="chore:更新README.md、更新gitignore">
+      <option name="closed" value="true" />
+      <created>1784254299227</created>
+      <option name="number" value="00014" />
+      <option name="presentableId" value="LOCAL-00014" />
+      <option name="project" value="LOCAL" />
+      <updated>1784254299227</updated>
+    </task>
+    <task id="LOCAL-00015" summary="chore:更新README.md、更新gitignore">
+      <option name="closed" value="true" />
+      <created>1784254591960</created>
+      <option name="number" value="00015" />
+      <option name="presentableId" value="LOCAL-00015" />
+      <option name="project" value="LOCAL" />
+      <updated>1784254591960</updated>
+    </task>
+    <task id="LOCAL-00016" summary="feat:更新README.md、更新gitignore">
+      <option name="closed" value="true" />
+      <created>1784254935622</created>
+      <option name="number" value="00016" />
+      <option name="presentableId" value="LOCAL-00016" />
+      <option name="project" value="LOCAL" />
+      <updated>1784254935622</updated>
+    </task>
+    <task id="LOCAL-00017" summary="feat:更新README.md、更新gitignore">
+      <option name="closed" value="true" />
+      <created>1784256306673</created>
+      <option name="number" value="00017" />
+      <option name="presentableId" value="LOCAL-00017" />
+      <option name="project" value="LOCAL" />
+      <updated>1784256306673</updated>
+    </task>
+    <task id="LOCAL-00018" summary="perf: 优化视频预览加载性能">
+      <option name="closed" value="true" />
+      <created>1784259905993</created>
+      <option name="number" value="00018" />
+      <option name="presentableId" value="LOCAL-00018" />
+      <option name="project" value="LOCAL" />
+      <updated>1784259905994</updated>
+    </task>
+    <option name="localTasksCounter" value="19" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -186,6 +278,10 @@
     <MESSAGE value="feat:沃盘分享链接直链解析" />
     <MESSAGE value="feat:消息提醒逻辑优化&#10;各个弹窗的消息展示在对应弹窗的底部，4秒后清除" />
     <MESSAGE value="feat:更新访问密码控制功能；限制云盘登录功能使用&#10;APP_TOKEN变为多个密码以逗号组成的数组，第一个密码为管理员密码，云盘登录功能限制为管理员使用" />
-    <option name="LAST_COMMIT_MESSAGE" value="feat:更新访问密码控制功能；限制云盘登录功能使用&#10;APP_TOKEN变为多个密码以逗号组成的数组，第一个密码为管理员密码，云盘登录功能限制为管理员使用" />
+    <MESSAGE value="feat:安全加固，避免不必要的信息泄露&#10;1、SIGN_PARAM 未配置时报错，不用空回退&#10;2、/api/login/verify 不再返回 token&#10;3、streamResponse/zip 响应头白名单化" />
+    <MESSAGE value="chore:更新README.md、更新gitignore" />
+    <MESSAGE value="feat:更新README.md、更新gitignore" />
+    <MESSAGE value="perf: 优化视频预览加载性能" />
+    <option name="LAST_COMMIT_MESSAGE" value="perf: 优化视频预览加载性能" />
   </component>
 </project>

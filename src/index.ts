@@ -572,8 +572,8 @@ export default {
         const name = url.searchParams.get("name") || "file";
         const client = await WopanClient.create(env);
         if (url.searchParams.get("mode") === "proxy") {
-          const upstream = await fetch(await client.getDownloadUrl(fid), { redirect: "follow" });
-          return streamResponse(upstream, false, name);
+          const client = await WopanClient.create(env);
+          return proxyStream(await client.getDownloadUrl(fid), false, name, request);
         }
         return redirectNoReferrer(normalizeRedirectUrl(await client.getDownloadUrl(fid)));
       }
@@ -642,8 +642,7 @@ export default {
       }
 
       if (request.method === "GET" && url.pathname === "/api/view") {
-        const upstream = await fetch(await client.getDownloadUrl(required(url, "fid")), { redirect: "follow" });
-        return streamResponse(upstream, false, url.searchParams.get("name") || "file");
+        return proxyStream(await client.getDownloadUrl(required(url, "fid")), false, url.searchParams.get("name") || "file", request);
       }
 
       if (request.method === "GET" && url.pathname === "/api/download") {
@@ -692,8 +691,7 @@ export default {
 
       if (request.method === "GET" && url.pathname === "/api/proxy-download") {
         const name = url.searchParams.get("name") || "download";
-        const upstream = await fetch(await client.getDownloadUrl(required(url, "fid")), { redirect: "follow" });
-        return streamResponse(upstream, true, name);
+        return proxyStream(await client.getDownloadUrl(required(url, "fid")), true, name, request);
       }
 
       if (request.method === "POST" && url.pathname === "/api/upload/init") {
@@ -949,7 +947,8 @@ function indexHtml(): string {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>联通云盘 Worker</title>
+  <link rel="icon" type="image/png" href="https://p0.meituan.net/content/87328b02a98f26db5aa4adba8d937d60735354.png">
+  <title>盼云</title>
   <style>
     :root { color-scheme: light; font-family: Arial, "Microsoft YaHei", sans-serif; background: #f4f6f8; color: #18202a; }
     * { box-sizing: border-box; }
@@ -1588,11 +1587,11 @@ function openPreview(fid, name, type) {
   if (IMG_EXT.includes(ext)) {
     body.innerHTML = '<img src="' + viewUrl + '" alt="' + safeName + '">';
   } else if (VID_EXT.includes(ext)) {
-    body.innerHTML = '<video src="' + viewUrl + '" controls autoplay></video>';
+    body.innerHTML = '<video src="' + downloadUrl + '" controls preload="auto" playsinline></video>';
   } else if (AUD_EXT.includes(ext)) {
     body.innerHTML =
       '<div class="audio-player">' +
-        '<audio class="ap-audio" src="' + viewUrl + '" preload="metadata" style="display:none"></audio>' +
+        '<audio class="ap-audio" src="' + downloadUrl + '" preload="auto" style="display:none"></audio>' +
         '<button class="ap-toggle" type="button" aria-label="播放">▶</button>' +
         '<div class="ap-track" role="progressbar"><div class="ap-fill"></div><div class="ap-knob"></div></div>' +
         '<span class="ap-time">00:00 / 00:00</span>' +
@@ -2068,6 +2067,16 @@ function streamResponse(upstream: Response, attachment: boolean, name: string): 
   const headers = safeUpstreamHeaders(upstream, { "Cache-Control": "private, max-age=0, no-store" });
   if (attachment) headers.set("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(name)}`);
   return new Response(upstream.body, { status: upstream.status, headers });
+}
+
+async function proxyStream(upstreamUrl: string, attachment: boolean, name: string, request: Request): Promise<Response> {
+  const forwardHeaders = new Headers(commonHeaders());
+  const range = request.headers.get("Range");
+  if (range) forwardHeaders.set("Range", range);
+  const ifRange = request.headers.get("If-Range");
+  if (ifRange) forwardHeaders.set("If-Range", ifRange);
+  const upstream = await fetch(upstreamUrl, { redirect: "follow", headers: forwardHeaders });
+  return streamResponse(upstream, attachment, name);
 }
 
 function commonHeaders(): Record<string, string> {

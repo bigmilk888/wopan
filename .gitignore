@@ -1,6 +1,15 @@
 node_modules/
 .dev.vars
-wrangler-dev*.log
 .wrangler/
 logs/
-.idea/
+wrangler-dev*.log
+wdev*.log
+wdev*.out
+wdev*.err
+wrangler-run.*.log
+test-results/
+tests/*.png
+*.local
+.DS_Store
+/tests/
+/test-results/

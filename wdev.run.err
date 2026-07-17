@@ -1,8 +1,0 @@
-[31m✘ [41;31m[[41;97mERROR[41;31m][0m [1mThe Workers runtime failed to start. There was likely a problem with the workerd binary or your configuration.[0m
-
-  Runtime stderr:
-  *** std::terminate() called with no exception
-  stack: 7ffb05d81239 7ff7f31d63a5 7ffb05d9042f 7ffb05d83acc 7ffb05d8f8b7 7ffb05d82cd3 7ffb05d90240 7ffb227f245e 7ffb22780938 7ffb05d8fdad 7ffb05d818f1 7ffb05d81d33 7ffb05d82dc2 7ffb05d90240 7ffb227f23de 7ffb227a14a3 7ffb227a11f4 7ffb1ff8cf18 7ffb05d852c6 7ff7f485733f 7ff7f31d5f63 7ff7f485c3f2 7ff7f48632f6 7ff7f485c94b 7ff7f48632f6 7ff7f4859e9b 7ff7f31c1e77 7ff7f667999e 7ffb20887613
-
-
-🪵  Logs were written to "C:\Users\chaoqianf\AppData\Roaming\xdg.config\.wrangler\logs\wrangler-2026-07-15_01-29-08_953.log"
