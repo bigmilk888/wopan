@@ -950,95 +950,236 @@ function indexHtml(): string {
   <link rel="icon" type="image/png" href="https://p0.meituan.net/content/87328b02a98f26db5aa4adba8d937d60735354.png">
   <title>盼云</title>
   <style>
-    :root { color-scheme: light; font-family: Arial, "Microsoft YaHei", sans-serif; background: #f4f6f8; color: #18202a; }
+    :root {
+      color-scheme: light;
+      --gh-sage: #7cb9a8;
+      --gh-sage-deep: #4f8c78;
+      --gh-cream: #f4e4bc;
+      --gh-cream-soft: #faf5eb;
+      --gh-sky: #d8ecec;
+      --gh-ink: #3a3226;
+      --gh-ink-soft: #6f6555;
+      --gh-danger: #b5564b;
+      --gh-shadow-sm: 0 2px 8px rgba(124,185,168,.15);
+      --gh-shadow-md: 0 4px 16px rgba(124,185,168,.2);
+      --gh-shadow-lg: 0 8px 32px rgba(124,185,168,.25);
+      font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif;
+      background: linear-gradient(180deg, #e3f0ea 0%, #f4e4bc 100%);
+      color: var(--gh-ink);
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; }
-    header { height: 56px; display: flex; align-items: center; justify-content: space-between; padding: 0 20px; background: #ffffff; border-bottom: 1px solid #d9e0e8; }
-    .nav-token { display: flex; align-items: center; gap: 8px; }
-    .nav-token input { width: 147px; height: 34px; border: 1px solid #c8d1dc; border-radius: 6px; padding: 0 10px; background: #fff; color: #18202a; }
-    h1 { margin: 0; font-size: 18px; font-weight: 700; }
+    html, body { margin: 0; padding: 0; min-height: 100vh; overflow-x: clip; width: 100%; }
+    html {
+      background:
+        radial-gradient(120% 60% at 80% -10%, rgba(162,209,193,.55), transparent 60%),
+        radial-gradient(90% 50% at 10% 0%, rgba(244,228,188,.6), transparent 55%),
+        linear-gradient(180deg, #e3f0ea 0%, #f4e4bc 100%);
+      background-attachment: fixed;
+    }
+    body {
+      min-height: 100vh;
+      color: var(--gh-ink);
+    }
+    body::before, body::after {
+      content: ""; position: fixed; border-radius: 50%; z-index: -1; pointer-events: none;
+      background: radial-gradient(closest-side, rgba(255,255,255,.7), rgba(255,255,255,0));
+      filter: blur(2px);
+    }
+    body::before { width: 280px; height: 120px; top: 8%; left: -60px; box-shadow: 220px 40px 0 -10px rgba(255,255,255,.5), 120px 70px 0 -20px rgba(255,255,255,.45); }
+    body::after { width: 240px; height: 100px; bottom: 12%; right: -40px; box-shadow: -200px -30px 0 -20px rgba(255,255,255,.45); }
+    header {
+      position: sticky; top: 0; z-index: 50;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 16px; min-height: 64px;
+      background: rgba(250,245,235,.85); backdrop-filter: blur(8px);
+      border-bottom: 1px solid rgba(124,185,168,.4);
+      box-shadow: var(--gh-shadow-sm);
+    }
+    h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: .02em; color: var(--gh-ink); }
     .brand { display: flex; align-items: center; gap: 10px; }
-    .brand .logo { height: 32px; width: auto; display: block; }
-    main { display: block; max-width: 1080px; margin: 0 auto; padding: 16px 20px; min-height: calc(100vh - 56px); }
-    aside { background: #ffffff; border-right: 1px solid #d9e0e8; padding: 16px; }
-    section { padding: 16px 20px; }
-    label { display: block; font-size: 12px; color: #536273; margin: 12px 0 6px; }
-    input { width: 100%; height: 34px; border: 1px solid #c8d1dc; border-radius: 6px; padding: 0 10px; background: #fff; color: #18202a; }
-    button { height: 34px; border: 1px solid #9aa8b7; border-radius: 6px; background: #ffffff; color: #18202a; padding: 0 12px; cursor: pointer; }
-    button.primary { background: #166534; border-color: #166534; color: #ffffff; }
-    button.danger { border-color: #b91c1c; color: #b91c1c; }
-    button:disabled { opacity: .55; cursor: wait; }
-    .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-left: 2em; padding-right: 2em; min-height: 24px; margin-bottom: 8px; }
-    .list-head { position: sticky; top: 0; z-index: 30; background: #ffffff; padding-bottom: 4px; border-bottom: 1px solid #edf1f5; box-shadow: 0 2px 6px rgba(15,23,42,.06); }
+    .brand .logo { height: 34px; width: auto; display: block; border-radius: 12px; }
+    .nav-token { display: flex; align-items: center; gap: 8px; }
+    .nav-token input { width: 150px; height: 38px; border: 1px solid rgba(124,185,168,.4); border-radius: 14px; padding: 0 12px; background: var(--gh-cream-soft); color: var(--gh-ink); font-size: 13px; }
+    .nav-token input:focus { outline: none; box-shadow: 0 4px 16px rgba(124,185,168,.25); }
+    main { position: relative; display: block; max-width: 1080px; margin: 18px auto; padding: 0 16px; min-height: calc(100vh - 100px); }
+    section { padding: 8px 4px; }
+    label { display: block; font-size: 12px; color: var(--gh-ink-soft); margin: 12px 0 6px; }
+    input, select {
+      width: 100%; height: 38px; border: 1px solid rgba(124,185,168,.4);
+      border-radius: 14px; padding: 0 12px; background: var(--gh-cream-soft);
+      color: var(--gh-ink); font-size: 14px;
+    }
+    input:focus, select:focus { outline: none; box-shadow: 0 4px 16px rgba(124,185,168,.25); }
+    .page-size-label select { width: auto; }
+    button {
+      height: 38px; border: 1px solid rgba(124,185,168,.5); border-radius: 14px;
+      background: #ffffff; color: var(--gh-ink); padding: 0 14px; cursor: pointer;
+      font-size: 13px; font-weight: 600; box-shadow: var(--gh-shadow-sm);
+      transition: all .3s ease-out; white-space: nowrap;
+    }
+    button:hover { box-shadow: 0 8px 24px rgba(124,185,168,.3); transform: translateY(-1px); }
+    button:active { transform: scale(.98); }
+    button.primary { background: var(--gh-sage); border-color: var(--gh-sage); color: #fff; }
+    button.primary:hover { background: var(--gh-sage-deep); }
+    button.danger { border-color: rgba(181,86,75,.5); color: var(--gh-danger); background: #fff; }
+    button.danger:hover { background: #fbf0ee; }
+    button:disabled { opacity: .55; cursor: wait; transform: none; box-shadow: var(--gh-shadow-sm); }
+    .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+    .list-head {
+      position: sticky; top: 64px; z-index: 30; background: rgba(250,245,235,.92);
+      backdrop-filter: blur(8px); padding: 12px; border-radius: 18px;
+      border: 1px solid rgba(124,185,168,.4); box-shadow: var(--gh-shadow-md);
+    }
     .toolbar-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
-    .path { font-size: 13px; color: #536273; display: flex; align-items: center; flex-wrap: wrap; min-width: 0; }
-    .crumb { color: #166534; cursor: pointer; text-decoration: none; white-space: nowrap; }
+    .path { font-size: 13px; color: var(--gh-ink-soft); display: flex; align-items: center; flex-wrap: wrap; min-width: 0; }
+    .crumb { color: var(--gh-sage-deep); cursor: pointer; text-decoration: none; white-space: nowrap; font-weight: 600; }
     .crumb:hover { text-decoration: underline; }
-    .crumb.current { color: #18202a; cursor: default; font-weight: 600; }
+    .crumb.current { color: var(--gh-ink); cursor: default; font-weight: 700; }
     .crumb.current:hover { text-decoration: none; }
-    .sep { color: #b6c0cc; margin: 0 4px; }
-    .col-check { width: 38px; text-align: center; }
+    .sep { color: #b9c2bb; margin: 0 4px; }
+    .col-check { width: 40px; text-align: center; }
     td.col-check, th.col-check { text-align: center; vertical-align: middle; }
-    .bulk-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; padding: 8px 12px; background: #eef6f0; border: 1px solid #cfe3d5; border-radius: 6px; flex-wrap: wrap; }
+    .bulk-bar {
+      display: flex; gap: 8px; align-items: center; margin-bottom: 12px; padding: 10px 14px;
+      background: var(--gh-cream); border: 1px solid rgba(124,185,168,.4); border-radius: 16px;
+      flex-wrap: wrap; box-shadow: var(--gh-shadow-sm);
+    }
     .actions { position: relative; }
-    .more-menu { position: absolute; right: 0; top: 36px; background: #fff; border: 1px solid #d9e0e8; border-radius: 6px; box-shadow: 0 6px 16px rgba(0,0,0,.14); z-index: 20; min-width: 100px; overflow: hidden; }
-    .more-menu button { display: block; width: 100%; height: 34px; border: 0; border-radius: 0; text-align: left; background: #fff; padding: 0 14px; }
-    .more-menu button:hover { background: #f1f5f9; }
-    .more-menu button.danger { color: #b91c1c; }
-    .share-menu { position: absolute; right: 0; top: 36px; background: #fff; border: 1px solid #d9e0e8; border-radius: 6px; box-shadow: 0 6px 16px rgba(0,0,0,.14); z-index: 20; min-width: 110px; overflow: hidden; }
-    .share-menu button { display: block; width: 100%; height: 34px; border: 0; border-radius: 0; text-align: left; background: #fff; padding: 0 14px; }
-    .share-menu button:hover { background: #f1f5f9; }
-    .share-menu button.active { background: #eef6f0; color: #166534; font-weight: 600; }
-    .picker-mask { position: fixed; inset: 0; background: rgba(15,23,42,.55); display: flex; align-items: center; justify-content: center; z-index: 200; padding: 24px; }
-    .picker-box { background: #fff; border-radius: 10px; width: min(560px, 100%); max-height: 80vh; display: flex; flex-direction: column; overflow: hidden; }
-    .picker-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid #edf1f5; font-weight: 600; }
-    .picker-path { padding: 8px 16px; font-size: 12px; color: #536273; display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
-    .picker-path .crumb { color: #166534; cursor: pointer; text-decoration: none; }
+    .more-menu, .share-menu, .ops-menu {
+      position: absolute; right: 0; top: 42px; background: #fff;
+      border: 1px solid rgba(124,185,168,.4); border-radius: 14px; overflow: hidden;
+      box-shadow: var(--gh-shadow-lg); z-index: 60; min-width: 120px;
+    }
+    .more-menu.open-up, .share-menu.open-up, .ops-menu.open-up { top: auto; bottom: 42px; }
+    .more-menu button, .share-menu button, .ops-menu button {
+      display: block; width: 100%; height: 38px; border: 0; border-radius: 0;
+      text-align: left; background: #fff; padding: 0 14px; font-size: 13px; font-weight: 500;
+      box-shadow: none; transform: none; white-space: nowrap;
+    }
+    .more-menu button:hover, .share-menu button:hover, .ops-menu button:hover { background: var(--gh-cream-soft); }
+    .more-menu button.danger, .ops-menu button.danger { color: var(--gh-danger); }
+    .ops-menu a.abtn {
+      display: block; width: 100%; height: 38px; border: 0; border-radius: 0;
+      text-align: left; background: #fff; padding: 0 14px; font-size: 13px; font-weight: 500;
+      box-shadow: none; transform: none; color: var(--gh-ink); text-decoration: none;
+      line-height: 38px; white-space: nowrap;
+    }
+    .ops-menu a.abtn:hover { background: var(--gh-cream-soft); }
+    .ops-menu .share-menu {
+      position: absolute; inset: 0; min-width: 0; border: 0; box-shadow: none;
+      border-radius: 14px; background: #fff;
+    }
+    .share-menu button.active { background: var(--gh-sage); color: #fff; font-weight: 700; }
+    /* ops dropdown groups */
+    .ops-menu .ops-group { padding: 4px 0; border-bottom: 1px solid rgba(124,185,168,.18); }
+    .ops-menu .ops-group:last-child { border-bottom: 0; }
+    .ops-menu .ops-label { padding: 4px 14px 2px; font-size: 11px; color: var(--gh-ink-soft); }
+    .ops-wrap { display: none; }
+    .inline-actions { display: inline-flex; gap: 6px; align-items: center; flex-wrap: nowrap; justify-content: flex-end; white-space: nowrap; }
+    .inline-actions > button, .inline-actions > a { flex: 0 0 auto; }
+    .picker-mask { position: fixed; inset: 0; background: rgba(58,50,38,.45); display: flex; align-items: center; justify-content: center; z-index: 200; padding: 24px; }
+    .picker-box { background: var(--gh-cream-soft); border: 1px solid rgba(124,185,168,.4); border-radius: 22px; box-shadow: var(--gh-shadow-lg); width: min(560px, 100%); max-height: 80vh; display: flex; flex-direction: column; overflow: hidden; }
+    .picker-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid rgba(124,185,168,.3); font-weight: 700; color: var(--gh-ink); }
+    .picker-path { padding: 10px 18px; font-size: 12px; color: var(--gh-ink-soft); display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
+    .picker-path .crumb { color: var(--gh-sage-deep); cursor: pointer; text-decoration: none; font-weight: 600; }
     .picker-path .crumb:hover { text-decoration: underline; }
-    .picker-path .crumb.current { color: #18202a; cursor: default; font-weight: 600; }
+    .picker-path .crumb.current { color: var(--gh-ink); cursor: default; font-weight: 700; }
     .picker-path .crumb.current:hover { text-decoration: none; }
-    .picker-path .sep { color: #b6c0cc; margin: 0 4px; }
-    .picker-actions { padding: 8px 16px; border-bottom: 1px solid #edf1f5; display: flex; gap: 8px; }
-    .picker-list { padding: 8px 16px; overflow: auto; flex: 1; min-height: 120px; }
-    .picker-row { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 6px; cursor: pointer; }
-    .picker-row:hover { background: #f6fbf7; }
+    .picker-path .sep { color: #b9c2bb; margin: 0 4px; }
+    .picker-actions { padding: 10px 18px; border-bottom: 1px solid rgba(124,185,168,.3); display: flex; gap: 8px; }
+    .picker-list { padding: 10px 18px; overflow: auto; flex: 1; min-height: 120px; }
+    .picker-row { display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 14px; cursor: pointer; transition: all .2s ease-out; }
+    .picker-row:hover { background: var(--gh-cream); }
     .picker-row .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .picker-empty { color: #6b7785; font-size: 13px; padding: 12px 0; }
-    a.abtn { display: inline-flex; align-items: center; height: 34px; padding: 0 12px; border: 1px solid #9aa8b7; border-radius: 6px; background: #ffffff; color: #18202a; text-decoration: none; cursor: pointer; font-size: 14px; }
-    a.abtn:hover { background: #f1f5f9; }
+    .picker-empty { color: var(--gh-ink-soft); font-size: 13px; padding: 12px 0; }
+    a.abtn { display: inline-flex; align-items: center; height: 38px; padding: 0 14px; border: 1px solid rgba(124,185,168,.5); border-radius: 14px; background: #fff; color: var(--gh-ink); text-decoration: none; cursor: pointer; font-size: 13px; font-weight: 600; box-shadow: var(--gh-shadow-sm); transition: all .3s ease-out; }
+    a.abtn:hover { background: var(--gh-cream-soft); box-shadow: 0 8px 24px rgba(124,185,168,.3); transform: translateY(-1px); }
     tr.row-file { cursor: pointer; }
     tr.row-dir { cursor: pointer; }
-    .preview-mask { position: fixed; inset: 0; background: rgba(15,23,42,.55); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 24px; }
-    .preview-box { background: #fff; border-radius: 10px; width: min(960px, 100%); max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; }
+    .preview-mask { position: fixed; inset: 0; background: rgba(58,50,38,.45); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 24px; }
+    .preview-box { background: var(--gh-cream-soft); border: 1px solid rgba(124,185,168,.4); border-radius: 22px; box-shadow: var(--gh-shadow-lg); width: min(960px, 100%); max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; }
 #loginMask .preview-box { width: min(480px, 100%); }
-    .preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #edf1f5; }
-    .preview-body { padding: 16px; overflow: auto; flex: 1; }
-    .preview-body img,     .preview-body video { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; border-radius: 6px; }
-    .preview-body .audio-player { display: flex; align-items: center; gap: 12px; width: 100%; margin: 4px 0; padding: 8px 12px; background: #f3f7ff; border: 1px solid #c9dcfb; border-radius: 10px; box-sizing: border-box; }
-    .preview-body .ap-toggle { flex: 0 0 auto; width: 36px; height: 36px; border: 0; border-radius: 50%; background: #1a73e8; color: #fff; font-size: 14px; cursor: pointer; line-height: 1; }
-    .preview-body .ap-track { position: relative; flex: 1 1 auto; height: 8px; background: #d4e1fb; border-radius: 6px; cursor: pointer; }
-    .preview-body .ap-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: #1a73e8; border-radius: 6px; }
-    .preview-body .ap-knob { position: absolute; top: 50%; left: 0%; width: 14px; height: 14px; border-radius: 50%; background: #1a73e8; border: 2px solid #fff; transform: translate(-50%, -50%); box-shadow: 0 1px 3px rgba(26,115,232,.5); pointer-events: none; }
-    .preview-body .ap-time { flex: 0 0 auto; font-size: 12px; color: #3a5bbf; font-variant-numeric: tabular-nums; }
-    .preview-body pre { white-space: pre-wrap; word-break: break-all; font-size: 13px; line-height: 1.7; margin: 0; }
-    table { width: 100%; border-collapse: collapse; background: #ffffff; border: 1px solid #d9e0e8; }
-    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #edf1f5; font-size: 14px; }
-    th { background: #f8fafc; color: #536273; font-weight: 600; }
-    tr:hover td { background: #f6fbf7; }
-    .name { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+    .preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid rgba(124,185,168,.3); }
+    .preview-head .file-name { flex: 1 1 auto; min-width: 0; }
+    .preview-head .row { flex: 0 0 auto; white-space: nowrap; }
+    .preview-body { padding: 18px; overflow: auto; flex: 1; }
+    .preview-body img, .preview-body video { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; border-radius: 16px; box-shadow: var(--gh-shadow-md); }
+    .preview-body .audio-player { display: flex; align-items: center; gap: 12px; width: 100%; margin: 4px 0; padding: 10px 14px; background: var(--gh-sky); border: 1px solid rgba(124,185,168,.4); border-radius: 16px; box-sizing: border-box; }
+    .preview-body .ap-toggle { flex: 0 0 auto; width: 38px; height: 38px; border: 0; border-radius: 50%; background: var(--gh-sage); color: #fff; font-size: 14px; cursor: pointer; line-height: 1; box-shadow: var(--gh-shadow-sm); }
+    .preview-body .ap-track { position: relative; flex: 1 1 auto; height: 8px; background: #cfe3dc; border-radius: 6px; cursor: pointer; }
+    .preview-body .ap-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: var(--gh-sage); border-radius: 6px; }
+    .preview-body .ap-knob { position: absolute; top: 50%; left: 0%; width: 14px; height: 14px; border-radius: 50%; background: var(--gh-sage-deep); border: 2px solid #fff; transform: translate(-50%, -50%); box-shadow: 0 1px 3px rgba(79,140,120,.5); pointer-events: none; }
+    .preview-body .ap-time { flex: 0 0 auto; font-size: 12px; color: var(--gh-sage-deep); font-variant-numeric: tabular-nums; }
+    .preview-body pre { white-space: pre-wrap; word-break: break-all; font-size: 13px; line-height: 1.7; margin: 0; background: var(--gh-cream); padding: 14px; border-radius: 14px; }
+    .card-surface {
+      background: var(--gh-cream);
+      border: 1px solid rgba(124,185,168,.4);
+      border-radius: 18px;
+      box-shadow: var(--gh-shadow-md);
+      overflow: visible;
+    }
+    table { width: 100%; border-collapse: separate; border-spacing: 0; background: transparent; border-radius: 18px; table-layout: fixed; }
+    thead th { background: rgba(244,228,188,.95); color: var(--gh-ink-soft); font-weight: 700; font-size: 13px; padding: 12px 14px; border-bottom: 1px solid rgba(124,185,168,.3); text-align: center; vertical-align: middle; }
+    tbody td { text-align: center; padding: 12px 14px; border-bottom: 1px solid rgba(124,185,168,.18); font-size: 14px; background: transparent; }
+    tbody tr { transition: background .2s ease-out; }
+    tbody tr:hover td { background: rgba(216,236,236,.5); }
+    tbody tr:last-child td { border-bottom: 0; }
+    .col-name { width: auto; }
+    td.col-name { text-align: left; }
+    .col-check { width: 40px; text-align: center; }
+    td.col-check, th.col-check { text-align: center; vertical-align: middle; }
+    .col-ops { width: 340px; text-align: center; vertical-align: middle; }
+    td.col-ops { text-align: right; }
+    .name { display: inline-flex; align-items: center; gap: 10px; min-width: 0; max-width: 100%; }
     .file-icon { width: 30px; height: 30px; flex: 0 0 30px; object-fit: contain; }
-    .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .muted { color: #6b7785; font-size: 12px; }
+    .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .muted { color: var(--gh-ink-soft); font-size: 12px; }
     .actions { display: flex; gap: 6px; justify-content: flex-end; }
-    .status { min-height: 20px; font-size: 13px; color: #536273; margin-top: 12px; white-space: pre-wrap; }
-    .pager { display: flex; gap: 10px; align-items: center; justify-content: center; padding: 14px 0 4px; flex-wrap: wrap; }
+    .status { min-height: 20px; font-size: 13px; color: var(--gh-ink-soft); margin-top: 12px; white-space: pre-wrap; }
+    .pager { display: flex; gap: 10px; align-items: center; justify-content: center; padding: 16px 0 4px; flex-wrap: wrap; }
     .pager .muted { min-width: 96px; text-align: center; }
-    .page-size-label { font-size: 12px; color: #536273; display: inline-flex; align-items: center; gap: 4px; }
-    .page-size-label select { height: 30px; border: 1px solid #c8d1dc; border-radius: 6px; background: #fff; color: #18202a; padding: 0 6px; }
-    .error { color: #b91c1c; }
-    .ok { color: #166534; }
+    .page-size-label { font-size: 12px; color: var(--gh-ink-soft); display: inline-flex; align-items: center; gap: 4px; }
+    .error { color: var(--gh-danger); }
+    .ok { color: var(--gh-sage-deep); }
     .row { display: flex; gap: 8px; align-items: center; }
-    @media (max-width: 760px) { main { grid-template-columns: 1fr; } aside { border-right: 0; border-bottom: 1px solid #d9e0e8; } .toolbar-actions { width: 100%; margin-left: 0; } .path { width: 100%; } }
+    .resolve-fab {
+      position: fixed; right: 22px; bottom: 22px; width: 56px; height: 56px; border-radius: 50%;
+      border: none; background: var(--gh-sage); color: #fff;
+      box-shadow: 0 8px 24px rgba(124,185,168,.45); cursor: pointer; z-index: 60;
+      display: flex; align-items: center; justify-content: center; padding: 0;
+      transition: all .3s ease-out;
+    }
+    .resolve-fab:hover { background: var(--gh-sage-deep); transform: translateY(-2px); box-shadow: 0 12px 30px rgba(124,185,168,.55); }
+    .resolve-fab:active { transform: scale(.96); }
+    .detail-table { width: 100%; border-collapse: separate; border-spacing: 0; }
+    .detail-table th { width: 120px; background: var(--gh-sky); color: var(--gh-ink-soft); font-weight: 700; text-align: left; padding: 10px 14px; border-bottom: 1px solid rgba(124,185,168,.25); }
+    .detail-table td { padding: 10px 14px; border-bottom: 1px solid rgba(124,185,168,.18); }
+    .detail-table tr:last-child th, .detail-table tr:last-child td { border-bottom: 0; }
+    .share-link-row { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+    .share-link-row input { flex: 1; min-width: 0; }
+    .share-link-row button { flex: 0 0 auto; white-space: nowrap; }
+    .gh-input { width: 100%; height: 38px; border: 1px solid rgba(124,185,168,.4); border-radius: 14px; padding: 0 12px; background: var(--gh-cream-soft); color: var(--gh-ink); font-size: 13px; }
+    .gh-input + button.primary, .gh-input + button { flex: 0 0 auto; white-space: nowrap; }
+    .gh-input:focus { outline: none; box-shadow: 0 4px 16px rgba(124,185,168,.25); }
+    .login-fields input { width: 100%; height: 38px; padding: 0 12px; border: 1px solid rgba(124,185,168,.4); border-radius: 14px; background: var(--gh-cream-soft); color: var(--gh-ink); min-width: 0; font-size: 14px; }
+    .login-fields input:focus { outline: none; box-shadow: 0 4px 16px rgba(124,185,168,.25); }
+    @media (max-width: 760px) {
+      main { margin: 12px auto; padding: 0 12px; }
+      .toolbar-actions { width: 100%; margin-left: 0; }
+      .path { width: 100%; }
+      .list-head { top: 60px; }
+      header { padding: 0 12px; }
+      .nav-token input { width: 120px; }
+      /* collapse action buttons into a single 操作 dropdown */
+      .inline-actions { display: none; }
+      .ops-wrap { display: inline-flex; }
+      .col-hide-mobile { display: none; }
+      td.col-ops, th.col-ops { width: 64px; }
+      td.col-ops { text-align: right; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; animation: none !important; }
+    }
   </style>
 </head>
 <body>
@@ -1049,7 +1190,7 @@ function indexHtml(): string {
   </div>
   <div class="nav-token">
     <input id="token" type="password" autocomplete="off" placeholder="请输入访问密码">
-    <button id="loginCloudBtn" class="primary" style="height:34px;display:none">云盘登录</button>
+    <button id="loginCloudBtn" class="primary" style="display:none">云盘登录</button>
   </div>
 </header>
 <main>
@@ -1083,10 +1224,12 @@ function indexHtml(): string {
         <button id="bulkClear">取消选择</button>
       </div>
     </div>
+    <div class="card-surface">
     <table>
-      <thead><tr><th class="col-check"><input type="checkbox" id="selectAll"></th><th>名称</th><th>大小</th><th>时间</th><th style="text-align:right">操作</th></tr></thead>
+      <thead><tr><th class="col-check"><input type="checkbox" id="selectAll"></th><th class="col-name">名称</th><th class="col-hide-mobile">大小</th><th class="col-hide-mobile">时间</th><th class="col-ops">操作</th></tr></thead>
       <tbody id="fileRows"><tr><td colspan="5" class="muted">加载中</td></tr></tbody>
     </table>
+    </div>
     <div id="pager" class="pager">
       <button id="pagePrev">上一页</button>
       <span id="pageInfo" class="muted"></span>
@@ -1156,11 +1299,11 @@ function indexHtml(): string {
     <div class="preview-body">
       <div id="loginStatus" class="muted" style="margin-bottom:12px"></div>
       <div class="row" style="margin-bottom:10px">
-        <input id="loginPhone" type="tel" inputmode="numeric" autocomplete="off" placeholder="手机号" style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">
+        <input id="loginPhone" type="tel" inputmode="numeric" autocomplete="off" placeholder="手机号" class="gh-input">
         <button id="loginSendCode" class="primary">发送验证码</button>
       </div>
       <div class="row" style="margin-bottom:12px">
-        <input id="loginCode" type="text" inputmode="numeric" autocomplete="off" placeholder="短信验证码" style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">
+        <input id="loginCode" type="text" inputmode="numeric" autocomplete="off" placeholder="短信验证码" class="gh-input">
         <button id="loginVerify" class="primary">登录</button>
       </div>
       <div id="loginHint" class="muted">输入手机号，点击发送验证码，验证码会通过短信发送到该手机号。</div>
@@ -1168,7 +1311,7 @@ function indexHtml(): string {
     <div id="loginStatusBar" class="status" style="margin:0;padding:10px 16px;border-top:1px solid #eef1f5;min-height:18px"></div>
   </div>
 </div>
-<button id="resolveFab" title="沃盘直链解析" aria-label="沃盘直链解析" style="position:fixed;right:24px;bottom:24px;width:52px;height:52px;border-radius:50%;border:none;background:#2563eb;color:#fff;box-shadow:0 4px 16px rgba(37,99,235,.4);cursor:pointer;z-index:60;display:flex;align-items:center;justify-content:center;padding:0">
+<button id="resolveFab" class="resolve-fab" title="沃盘直链解析" aria-label="沃盘直链解析">
   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
 </button>
 <div id="resolveMask" class="preview-mask" style="display:none">
@@ -1179,11 +1322,11 @@ function indexHtml(): string {
     </div>
     <div class="preview-body">
       <div class="row" style="margin-bottom:12px">
-        <input id="resolveInput" type="text" autocomplete="off" placeholder="请输入分享链接" style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">
+        <input id="resolveInput" type="text" autocomplete="off" placeholder="请输入分享链接" class="gh-input">
         <button id="resolveExtract" class="primary">提取</button>
       </div>
       <div class="row" style="margin-bottom:12px">
-        <input id="resolveResult" type="text" readonly placeholder="解析后的下载直链" style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">
+        <input id="resolveResult" type="text" readonly placeholder="解析后的下载直链" class="gh-input">
         <button id="resolveCopy" class="primary">复制</button>
       </div>
       <div id="resolveHint" class="muted">粘贴沃盘分享短链（形如 https://pan.wo.cn/s/XXXX），点击提取即可获取下载直链，无需手动输入提取码。</div>
@@ -1218,10 +1361,11 @@ $('pathText').addEventListener('click', (e) => {
     load();
   }
 });
-// 点击空白关闭“更多”/“分享”菜单
+// 点击空白关闭“更多”/“分享”/“操作”菜单
 document.addEventListener('click', () => {
   document.querySelectorAll('.more-menu').forEach(m => m.style.display = 'none');
   document.querySelectorAll('.share-menu').forEach(m => m.style.display = 'none');
+  document.querySelectorAll('.ops-menu').forEach(m => m.style.display = 'none');
 });
 // 全选
 $('selectAll').onclick = () => {
@@ -1240,6 +1384,16 @@ function updateBulkBar() {
   if (sel.length === 0) { bar.style.display = 'none'; return; }
   bar.style.display = 'flex';
   $('bulkCount').textContent = '已选择 ' + sel.length + ' 项';
+}
+function positionMenu(menu, btn) {
+  if (!menu || !btn) return;
+  menu.classList.remove('open-up');
+  const rect = menu.getBoundingClientRect();
+  const vh = window.innerHeight || document.documentElement.clientHeight;
+  const belowSpace = vh - rect.top - 8;
+  if (rect.bottom > vh - 8 && belowSpace < rect.height) {
+    menu.classList.add('open-up');
+  }
 }
 $('bulkClear').onclick = () => {
   document.querySelectorAll('.rowcheck').forEach(cb => cb.checked = false);
@@ -1269,8 +1423,9 @@ $('bulkShare').onclick = (e) => {
   e.stopPropagation();
   const menu = $('bulkShareMenu');
   const willOpen = menu.style.display !== 'block';
-  document.querySelectorAll('.share-menu').forEach((m) => { m.style.display = 'none'; });
+  document.querySelectorAll('.share-menu').forEach((m) => { m.style.display = 'none'; m.classList.remove('open-up'); });
   menu.style.display = willOpen ? 'block' : 'none';
+  if (willOpen) positionMenu(menu, $('bulkShare'));
 };
 $('bulkShareMenu').querySelectorAll('[data-bulk-share-day]').forEach((btn) => {
   btn.onclick = async (e) => {
@@ -1438,21 +1593,23 @@ function render() {
     const iconHtml = '<img class="file-icon" src="' + icon + '" alt="">';
     const nameHtml = '<span class="name">' + iconHtml + '<span class="file-name">' + escapeHtml(name) + '</span></span>';
     const check = '<input type="checkbox" class="rowcheck" data-id="' + escapeHtml(id) + '" data-fid="' + escapeHtml(fid) + '" data-type="' + (isDir ? 0 : 1) + '" data-name="' + escapeHtml(name) + '">';
-    let actionsHtml;
+    let inlineHtml, opsHtml;
     if (isDir) {
-      actionsHtml =
+      inlineHtml =
         '<button data-open="' + escapeHtml(id) + '">打开</button>' +
         '<button class="abtn" data-folder-download data-id="' + escapeHtml(id) + '" data-name="' + escapeHtml(name) + '">下载</button>' +
         shareMenu(id, fid, 0) +
         moreMenu(id, 0);
     } else {
-      actionsHtml =
+      inlineHtml =
         '<button class="abtn" data-preview data-fid="' + escapeHtml(fid) + '" data-name="' + escapeHtml(name) + '" data-type="1">预览</button>' +
         '<a class="abtn" rel="noreferrer" href="/api/download?fid=' + encodeURIComponent(fid) + '&name=' + encodeURIComponent(name) + '" data-link>下载</a>' +
         shareMenu(id, fid, 1) +
         moreMenu(id, 1);
     }
-    return '<tr class="' + (isDir ? 'row-dir' : 'row-file') + '" data-id="' + escapeHtml(id) + '" data-type="' + (isDir ? 0 : 1) + '"><td class="col-check">' + check + '</td><td>' + nameHtml + '</td><td>' + size + '</td><td>' + escapeHtml(time) + '</td><td><div class="actions">' + actionsHtml + '</div></td></tr>';
+    opsHtml = opsMenu(id, fid, isDir ? 0 : 1, isDir, name);
+    const actionsHtml = '<span class="inline-actions">' + inlineHtml + '</span><span class="ops-wrap">' + opsHtml + '</span>';
+    return '<tr class="' + (isDir ? 'row-dir' : 'row-file') + '" data-id="' + escapeHtml(id) + '" data-type="' + (isDir ? 0 : 1) + '"><td class="col-check">' + check + '</td><td class="col-name">' + nameHtml + '</td><td class="col-hide-mobile">' + size + '</td><td class="col-hide-mobile">' + escapeHtml(time) + '</td><td class="col-ops"><div class="actions">' + actionsHtml + '</div></td></tr>';
   }).join('');
   $('fileRows').innerHTML = rows || '<tr><td colspan="5" class="muted">空目录</td></tr>';
 
@@ -1470,15 +1627,25 @@ function render() {
     e.stopPropagation();
     const menu = btn.parentElement.querySelector('.more-menu');
     const willOpen = menu.style.display !== 'block';
-    document.querySelectorAll('.more-menu').forEach(m => m.style.display = 'none');
+    document.querySelectorAll('.more-menu').forEach(m => { m.style.display = 'none'; m.classList.remove('open-up'); });
     menu.style.display = willOpen ? 'block' : 'none';
+    if (willOpen) positionMenu(menu, btn);
+  });
+  document.querySelectorAll('[data-ops]').forEach(btn => btn.onclick = (e) => {
+    e.stopPropagation();
+    const menu = btn.parentElement.querySelector('.ops-menu');
+    const willOpen = menu.style.display !== 'block';
+    document.querySelectorAll('.ops-menu, .more-menu, .share-menu').forEach(m => { m.style.display = 'none'; m.classList.remove('open-up'); });
+    menu.style.display = willOpen ? 'block' : 'none';
+    if (willOpen) positionMenu(menu, btn);
   });
   document.querySelectorAll('[data-share]').forEach(btn => btn.onclick = (e) => {
     e.stopPropagation();
     const menu = btn.parentElement.querySelector('.share-menu');
     const willOpen = menu.style.display !== 'block';
-    document.querySelectorAll('.share-menu').forEach(m => m.style.display = 'none');
+    document.querySelectorAll('.share-menu').forEach(m => { m.style.display = 'none'; m.classList.remove('open-up'); });
     menu.style.display = willOpen ? 'block' : 'none';
+    if (willOpen) positionMenu(menu, btn);
   });
   document.querySelectorAll('[data-share-day]').forEach(btn => btn.onclick = async (e) => {
     e.stopPropagation();
@@ -1571,6 +1738,26 @@ function shareMenu(id, fid, type) {
     '<button data-share-day="0">永久</button>' +
     '</div>';
 }
+function opsMenu(id, fid, type, isDir, name) {
+  const openBtn = isDir
+    ? '<button data-open="' + escapeHtml(id) + '">打开</button>'
+    : '<button class="abtn" data-preview data-fid="' + escapeHtml(fid) + '" data-name="' + escapeHtml(name) + '" data-type="1">预览</button>';
+  const dlBtn = isDir
+    ? '<button class="abtn" data-folder-download data-id="' + escapeHtml(id) + '" data-name="' + escapeHtml(name) + '">下载</button>'
+    : '<a class="abtn" rel="noreferrer" href="/api/download?fid=' + encodeURIComponent(fid) + '&name=' + encodeURIComponent(name) + '" data-link>下载</a>';
+  return '<button data-ops="1" data-id="' + escapeHtml(id) + '" data-fid="' + escapeHtml(fid) + '" data-type="' + type + '" data-name="' + escapeHtml(name) + '">操作</button>' +
+    '<div class="ops-menu" style="display:none">' +
+      '<div class="ops-group">' + openBtn + dlBtn + '</div>' +
+      '<div class="ops-group">' + shareMenu(id, fid, type) + '</div>' +
+      '<div class="ops-group">' +
+        '<button data-act="rename" data-id="' + escapeHtml(id) + '" data-type="' + type + '">重命名</button>' +
+        '<button data-act="move" data-id="' + escapeHtml(id) + '" data-type="' + type + '">移动</button>' +
+        '<button data-act="copy" data-id="' + escapeHtml(id) + '" data-type="' + type + '">复制</button>' +
+        '<button data-act="detail" data-id="' + escapeHtml(id) + '" data-type="' + type + '">详情</button>' +
+        '<button class="danger" data-act="delete" data-id="' + escapeHtml(id) + '" data-type="' + type + '">删除</button>' +
+      '</div>' +
+    '</div>';
+}
 const IMG_EXT = ['jpg','jpeg','png','gif','webp','bmp','svg','heic','avif','tiff','tif','ico'];
 const VID_EXT = ['mp4','mkv','mov','avi','flv','webm','m4v','wmv','mpeg','mpg','ogv','m3u8','ts','rmvb','rm','3gp'];
 const AUD_EXT = ['mp3','flac','wav','aac','ogg','m4a','ape','wma','opus','amr','mid','midi','aiff','alac','tta','wv','caf'];
@@ -1655,8 +1842,8 @@ function showFileDetail(file) {
     ['创建时间', formatTime(file.createTime || file.updateTime || file.uploadTime || file.shootingTime || '')],
     ['父目录 ID', file.parentDirectoryId || '-'],
   ];
-  $('detailBody').innerHTML = '<table><tbody>' +
-    rows.map((r) => '<tr><th style="width:120px;background:#f8fafc;color:#536273;font-weight:600;text-align:left;padding:10px 12px;border-bottom:1px solid #edf1f5">' + escapeHtml(r[0]) + '</th><td style="padding:10px 12px;border-bottom:1px solid #edf1f5">' + escapeHtml(String(r[1])) + '</td></tr>').join('') +
+  $('detailBody').innerHTML = '<table class="detail-table"><tbody>' +
+    rows.map((r) => '<tr><th>' + escapeHtml(r[0]) + '</th><td>' + escapeHtml(String(r[1])) + '</td></tr>').join('') +
     '</tbody></table>';
   $('detailMask').style.display = 'flex';
 }
@@ -1684,7 +1871,7 @@ async function showShareResult(data, items, shareError, bulk = false) {
           const fid = f.fid || f.id;
           const u = byFid.get(fid);
           if (!u) return null;
-          return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><input readonly value="' + escapeHtml(u) + '" data-direct-url style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">' +
+          return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><input readonly value="' + escapeHtml(u) + '" data-direct-url class="gh-input">' +
             '<button class="primary" data-copy-direct>复制</button></div>';
         })
         .filter(Boolean);
@@ -1693,7 +1880,7 @@ async function showShareResult(data, items, shareError, bulk = false) {
           const fid = f.fid || f.id;
           const b = bedByFid.get(fid);
           if (!b) return null;
-          return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><input readonly value="' + escapeHtml(b) + '" data-bed-url style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">' +
+          return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><input readonly value="' + escapeHtml(b) + '" data-bed-url class="gh-input">' +
             '<button class="primary" data-copy-bed>复制</button></div>';
         })
         .filter(Boolean);
@@ -1721,7 +1908,7 @@ async function showShareResult(data, items, shareError, bulk = false) {
       });
       if (res && res.url) {
         directHtml += '<div class="muted" style="margin-top:14px">压缩包直链（包含所选 ' + all.length + ' 个项目的 zip 打包下载）：</div>' +
-          '<div style="margin-top:6px;display:flex;gap:8px;align-items:center"><input readonly value="' + escapeHtml(res.url) + '" style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc;min-width:0">' +
+          '<div style="margin-top:6px;display:flex;gap:8px;align-items:center"><input readonly value="' + escapeHtml(res.url) + '" class="gh-input">' +
           '<button class="primary" data-copy-pack>复制</button></div>';
       }
     } catch (e) { /* ignore pack failures */ }
@@ -1730,7 +1917,7 @@ async function showShareResult(data, items, shareError, bulk = false) {
   if (url) {
     headHtml =
       '<div class="muted" style="margin-bottom:8px">分享链接' + (code ? '（提取码：' + escapeHtml(code) + '）' : '') + '：</div>' +
-      '<div style="display:flex;gap:8px;align-items:center"><input id="shareResultUrl" readonly value="' + escapeHtml(url) + '" style="flex:1;height:34px;padding:0 10px;border:1px solid #c8d1dc;border-radius:6px;background:#f8fafc">' +
+      '<div style="display:flex;gap:8px;align-items:center"><input id="shareResultUrl" readonly value="' + escapeHtml(url) + '" class="gh-input">' +
       '<button id="shareResultCopy" class="primary">复制</button></div>';
   } else {
     headHtml = '<div class="error" style="margin-bottom:8px">分享页生成失败' + (shareError ? '（' + escapeHtml(shareError) + '）' : '') + '，但以下为已解析的直链：</div>';

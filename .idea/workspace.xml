@@ -4,9 +4,7 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="e17d355a-1423-42bd-9e04-08895af6533f" name="Changes" comment="perf: 优化视频预览加载性能">
-      <change beforePath="$PROJECT_DIR$/.gitignore" beforeDir="false" afterPath="$PROJECT_DIR$/.gitignore" afterDir="false" />
-    </list>
+    <list default="true" id="e17d355a-1423-42bd-9e04-08895af6533f" name="Changes" comment="feat：优化页面样式" />
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
     <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
@@ -94,6 +92,8 @@
       <workItem from="1784510211207" duration="114000" />
       <workItem from="1784510696658" duration="186000" />
       <workItem from="1784510892769" duration="3153000" />
+      <workItem from="1784515216063" duration="86000" />
+      <workItem from="1784537566869" duration="101000" />
     </task>
     <task id="LOCAL-00001" summary="1、优化分页参数，分页组件信息展示&#10;2、给网站加上logo">
       <option name="closed" value="true" />
@@ -239,7 +239,15 @@
       <option name="project" value="LOCAL" />
       <updated>1784259905994</updated>
     </task>
-    <option name="localTasksCounter" value="19" />
+    <task id="LOCAL-00019" summary="feat：优化页面样式">
+      <option name="closed" value="true" />
+      <created>1784537644343</created>
+      <option name="number" value="00019" />
+      <option name="presentableId" value="LOCAL-00019" />
+      <option name="project" value="LOCAL" />
+      <updated>1784537644343</updated>
+    </task>
+    <option name="localTasksCounter" value="20" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -282,6 +290,7 @@
     <MESSAGE value="chore:更新README.md、更新gitignore" />
     <MESSAGE value="feat:更新README.md、更新gitignore" />
     <MESSAGE value="perf: 优化视频预览加载性能" />
-    <option name="LAST_COMMIT_MESSAGE" value="perf: 优化视频预览加载性能" />
+    <MESSAGE value="feat：优化页面样式" />
+    <option name="LAST_COMMIT_MESSAGE" value="feat：优化页面样式" />
   </component>
 </project>
