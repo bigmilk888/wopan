@@ -94,6 +94,7 @@
       <workItem from="1784510892769" duration="3153000" />
       <workItem from="1784515216063" duration="86000" />
       <workItem from="1784537566869" duration="101000" />
+      <workItem from="1784538775854" duration="85000" />
     </task>
     <task id="LOCAL-00001" summary="1、优化分页参数，分页组件信息展示&#10;2、给网站加上logo">
       <option name="closed" value="true" />
@@ -247,7 +248,15 @@
       <option name="project" value="LOCAL" />
       <updated>1784537644343</updated>
     </task>
-    <option name="localTasksCounter" value="20" />
+    <task id="LOCAL-00020" summary="feat：优化页面样式">
+      <option name="closed" value="true" />
+      <created>1784538835246</created>
+      <option name="number" value="00020" />
+      <option name="presentableId" value="LOCAL-00020" />
+      <option name="project" value="LOCAL" />
+      <updated>1784538835246</updated>
+    </task>
+    <option name="localTasksCounter" value="21" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
