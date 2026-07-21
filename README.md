@@ -158,16 +158,3 @@ WOPAN_REFRESH_TOKEN=xxxxxxxx
 
 联通云盘接口按 `fid` 和 `directoryId` 操作，而非 `/a/b.txt` 路径，因此没有路径解析：先 `/api/list` 拿到 ID，再进行上传/下载/分享等操作。上传按 8MB 分片，超大文件建议使用浏览器端分片接口。
 
-## 测试
-
-测试基于 Playwright，直接运行对应脚本（需本地 `wrangler dev` 已启动且配置好 `.dev.vars`）：
-
-```bash
-node tests/file-bed.mjs
-node tests/share-modal-layout.mjs
-node tests/bulk-share-optimize.mjs
-node tests/resolve-widget.mjs
-node tests/login-ui.mjs
-node tests/admin-login-restrict.mjs
-node tests/auth-clear.mjs
-```
