@@ -13,3 +13,4 @@ tests/*.png
 .DS_Store
 /tests/
 /test-results/
+.idea/

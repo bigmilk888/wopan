@@ -162,12 +162,3 @@ WOPAN_REFRESH_TOKEN=xxxxxxxx
 
 测试基于 Playwright，直接运行对应脚本（需本地 `wrangler dev` 已启动且配置好 `.dev.vars`）：
 
-```bash
-node tests/file-bed.mjs
-node tests/share-modal-layout.mjs
-node tests/bulk-share-optimize.mjs
-node tests/resolve-widget.mjs
-node tests/login-ui.mjs
-node tests/admin-login-restrict.mjs
-node tests/auth-clear.mjs
-```
