@@ -34,12 +34,13 @@ npm run typecheck  # 类型检查
 
 ### 必需
 
-| 变量 | 说明 |
-| --- | --- |
-| `APP_TOKEN` | Worker 访问密码，**逗号分隔的数组**，第一个为管理员（见「访问控制」） |
-| `SIGN_PARAM` | 文件床签名密钥。**未配置时 `/api/bed` 会直接返回 500**，不允许空值 |
-| `WOPAN_ACCESS_TOKEN` | 联通云盘 access token |
-| `WOPAN_REFRESH_TOKEN` | 联通云盘 refresh token（用于自动/手动刷新） |
+| 变量 | 说明                                                                             |
+| --- |--------------------------------------------------------------------------------|
+| `APP_TOKEN` | Worker 访问密码，**逗号分隔的数组**，第一个为管理员（见「访问控制」）                                       |
+| `SIGN_PARAM` | 文件床签名密钥。**未配置时 `/api/bed` 会直接返回 500**，不允许空值                                    |
+| `WOPAN_ACCESS_TOKEN` | 联通云盘 access token，参考 https://doc.oplist.org/guide/drivers/wopan 获取             |
+| `WOPAN_REFRESH_TOKEN` | 联通云盘 refresh token（用于自动/手动刷新），参考 https://doc.oplist.org/guide/drivers/wopan 获取 |
+WOPAN_ACCESS_TOKEN 和 WOPAN_REFRESH_TOKEN 也可在界面上登录自动获取
 
 ### 可选
 
