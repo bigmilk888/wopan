@@ -1103,7 +1103,7 @@ function indexHtml(): string {
     .preview-head .file-name { flex: 1 1 auto; min-width: 0; }
     .preview-head .row { flex: 0 0 auto; white-space: nowrap; }
     .preview-body { padding: 18px; overflow: auto; flex: 1; }
-    .preview-body img, .preview-body video { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; border-radius: 16px; box-shadow: var(--gh-shadow-md); }
+    .preview-body img, .preview-body video { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; border-radius: 16px; box-shadow: var(--gh-shadow-md); -webkit-user-drag: none; user-select: none; }
     .preview-body .audio-player { display: flex; align-items: center; gap: 12px; width: 100%; margin: 4px 0; padding: 10px 14px; background: var(--gh-sky); border: 1px solid rgba(124,185,168,.4); border-radius: 16px; box-sizing: border-box; }
     .preview-body .ap-toggle { flex: 0 0 auto; width: 38px; height: 38px; border: 0; border-radius: 50%; background: var(--gh-sage); color: #fff; font-size: 14px; cursor: pointer; line-height: 1; box-shadow: var(--gh-shadow-sm); }
     .preview-body .ap-track { position: relative; flex: 1 1 auto; height: 8px; background: #cfe3dc; border-radius: 6px; cursor: pointer; }
@@ -1529,6 +1529,7 @@ async function doBulkShare(days) {
 }
 $('previewClose').onclick = closePreview;
 $('previewMask').addEventListener('click', (e) => { if (e.target === $('previewMask')) closePreview(); });
+$('previewMask').addEventListener('dragstart', (e) => { e.preventDefault(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePreview(); });
 $('uploadBtn').onclick = () => $('fileInput').click();
 $('fileInput').onchange = () => {
@@ -1868,7 +1869,7 @@ function openPreview(fid, name, type) {
   $('previewDownload').href = downloadUrl;
   const body = $('previewBody');
   if (IMG_EXT.includes(ext)) {
-    body.innerHTML = '<img src="' + viewUrl + '" alt="' + safeName + '">';
+    body.innerHTML = '<img draggable="false" src="' + viewUrl + '" alt="' + safeName + '">';
   } else if (VID_EXT.includes(ext)) {
     body.innerHTML = '<video src="' + downloadUrl + '" controls preload="auto" playsinline></video>';
   } else if (AUD_EXT.includes(ext)) {
