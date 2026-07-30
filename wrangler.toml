@@ -2,6 +2,11 @@
 main = "src/index.ts"
 compatibility_date = "2026-07-07"
 
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "none"
+
 [vars]
 # Worker 自身访问令牌请使用 secret 或本地 .dev.vars 配置。
 
