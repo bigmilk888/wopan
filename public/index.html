@@ -864,7 +864,7 @@ function render() {
     const time = formatTime(f.createTime || f.updateTime || f.uploadTime || f.modifyTime || '');
     const icon = iconForFile(f, isDir);
     const iconHtml = '<img class="file-icon" src="' + icon + '" alt="">';
-    const nameHtml = '<span class="name">' + iconHtml + '<span class="file-name">' + escapeHtml(name) + '</span></span>';
+    const nameHtml = '<span class="name">' + iconHtml + '<span class="file-name" title="' + escapeHtml(name) + '">' + escapeHtml(name) + '</span></span>';
     const check = '<input type="checkbox" class="rowcheck" data-id="' + escapeHtml(id) + '" data-fid="' + escapeHtml(fid) + '" data-type="' + (isDir ? 0 : 1) + '" data-name="' + escapeHtml(name) + '">';
     let inlineHtml, opsHtml;
     if (isDir) {
@@ -990,6 +990,37 @@ function render() {
       openPreview(f.fid || id, f.name || id, type);
     }
   });
+
+  // 长按显示文件详情（移动端）
+  let longPressTimer = null;
+  document.querySelectorAll('.file-name').forEach(el => {
+    const tr = el.closest('tr');
+    if (!tr) return;
+    const id = tr.dataset.id;
+    const type = Number(tr.dataset.type);
+    const f = state.files.find(x => (x.id || x.fid) === id);
+    if (!f) return;
+
+    el.addEventListener('touchstart', (e) => {
+      longPressTimer = setTimeout(() => {
+        e.preventDefault();
+        showFileDetail(f);
+      }, 500);
+    }, { passive: false });
+
+    el.addEventListener('touchend', () => {
+      if (longPressTimer) clearTimeout(longPressTimer);
+    });
+
+    el.addEventListener('touchmove', () => {
+      if (longPressTimer) clearTimeout(longPressTimer);
+    });
+
+    el.addEventListener('touchcancel', () => {
+      if (longPressTimer) clearTimeout(longPressTimer);
+    });
+  });
+
   document.querySelectorAll('.rowcheck').forEach(cb => cb.onchange = updateBulkBar);
   $('selectAll').checked = false;
   updateBulkBar();
