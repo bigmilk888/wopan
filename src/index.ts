@@ -12,6 +12,26 @@ export interface Env {
 }
 
 const KV_TOKENS_KEY = "wopan_auth_tokens";
+const KV_ADMIN_FOLDERS_KEY = "wopan_admin_folders";
+
+async function loadAdminFolders(env: Env): Promise<Set<string>> {
+  if (!env.TOKEN_KV) return new Set();
+  try {
+    const raw = await env.TOKEN_KV.get(KV_ADMIN_FOLDERS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as string[];
+      return new Set(parsed);
+    }
+  } catch {}
+  return new Set();
+}
+
+async function saveAdminFolders(env: Env, folders: Set<string>): Promise<void> {
+  if (!env.TOKEN_KV) return;
+  try {
+    await env.TOKEN_KV.put(KV_ADMIN_FOLDERS_KEY, JSON.stringify([...folders]));
+  } catch {}
+}
 
 async function loadWopanTokens(env: Env): Promise<{ accessToken: string; refreshToken?: string }> {
   const fromEnv: { accessToken: string; refreshToken?: string } = {
@@ -610,6 +630,28 @@ export default {
         return json({ ok: true });
       }
 
+      if (request.method === "GET" && url.pathname === "/api/admin-folders") {
+        requireAdmin(request, env);
+        const adminFolders = await loadAdminFolders(env);
+        return json({ adminFolders: [...adminFolders] });
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/admin-folder") {
+        requireAdmin(request, env);
+        const body = (await safeJson(request)) as JsonObject | null;
+        const folderId = body && typeof body.folderId === "string" ? body.folderId : "";
+        const adminOnly = body && typeof body.adminOnly === "boolean" ? body.adminOnly : false;
+        if (!folderId) throw new HttpError(400, "missing folderId");
+        const adminFolders = await loadAdminFolders(env);
+        if (adminOnly) {
+          adminFolders.add(folderId);
+        } else {
+          adminFolders.delete(folderId);
+        }
+        await saveAdminFolders(env, adminFolders);
+        return json({ ok: true, adminOnly });
+      }
+
       requireAuth(request, env);
       const client = await WopanClient.create(env);
 
@@ -618,7 +660,28 @@ export default {
         const pageSize = intParam(url, "pageSize", 50);
         const data = (await client.list(url.searchParams.get("parentId") || "0", pageNum, pageSize)) as JsonObject;
         const files = (data.files as JsonObject[] | undefined) || [];
-        return json({ files, pageNum, pageSize, hasMore: files.length >= pageSize });
+        const admin = isAdminToken(extractToken(request), env);
+        const adminFolders = admin ? [...await loadAdminFolders(env)] : [];
+        let filteredFiles = files;
+        if (!admin) {
+          const adminFolderSet = await loadAdminFolders(env);
+          filteredFiles = files.filter((f) => {
+            if (Number(f.type) === 0) {
+              const id = String(f.id || "");
+              return !adminFolderSet.has(id);
+            }
+            return true;
+          });
+        } else {
+          filteredFiles = files.map((f) => {
+            if (Number(f.type) === 0) {
+              const id = String(f.id || "");
+              return { ...f, adminOnly: adminFolders.includes(id) };
+            }
+            return f;
+          });
+        }
+        return json({ files: filteredFiles, pageNum, pageSize, hasMore: files.length >= pageSize });
       }
 
       if (request.method === "POST" && url.pathname === "/api/download-zip") {
