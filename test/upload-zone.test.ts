@@ -95,6 +95,21 @@ describe("分片传输", () => {
     assert.ok(node.content.equals(data), "内容逐字节一致");
   });
 
+  it("断点续传：同一上传会话隔一段时间补传剩余分片，重复补传已完成的分片也无妨", async () => {
+    const size = 2 * PART + 777;
+    const data = make(size, 21);
+    const s = await init("续传.bin", size);
+    const slice = (i: number) => data.subarray((i - 1) * PART, Math.min(i * PART, size));
+    for (const i of [1, 3]) assert.equal((await sendPart(s.session, i, slice(i))).status, 200);
+    assert.ok(![...h.mock.nodes.values()].some((n) => n.name === "续传.bin"), "缺分片时不应生成文件");
+    await new Promise((r) => setTimeout(r, 1500)); // 模拟页面刷新后的间隔
+    assert.equal((await sendPart(s.session, 1, slice(1))).status, 200, "已完成的分片重传");
+    assert.equal((await sendPart(s.session, 2, slice(2))).status, 200);
+    const node = [...h.mock.nodes.values()].find((n) => n.name === "续传.bin");
+    assert.ok(node, "补齐后生成文件");
+    assert.ok(node.content.equals(data), "内容逐字节一致");
+  });
+
   it("没有 Content-Length（分块传输）时回退为缓冲校验，仍然正确", async () => {
     const data = make(5000, 9);
     const s = await init("chunked.bin", data.length);

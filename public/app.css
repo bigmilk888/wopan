@@ -198,6 +198,9 @@ table.grid td .ops { justify-content: flex-start; flex-wrap: wrap; }
 .bar { height: 100%; width: 0; background: var(--sage); transition: width .2s; }
 .upload-item.error .bar { background: var(--danger); }
 .upload-item.done .bar { background: #3e9a6a; }
+.upload-item .actions { display: flex; gap: 6px; flex-shrink: 0; }
+.upload-item.pending { background: rgba(124, 185, 168, .08); }
+.upload-item.pending .bar { background: #b8a26a; }
 .drop-hint {
   position: fixed; inset: 0; z-index: 150; display: flex; align-items: center; justify-content: center;
   background: rgba(124, 185, 168, .25); border: 3px dashed var(--sage-deep); font-size: 20px; font-weight: 700; color: var(--sage-deep);

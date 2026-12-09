@@ -328,6 +328,7 @@
     if (!me.wopan.configured) {
       toast(can('admin') ? '云盘尚未登录：请在「管理 → 云盘账号」中用短信登录' : '云盘尚未登录，请联系管理员', 'error', 8000);
     }
+    renderPendingUploads();
     await load(0);
   }
 
@@ -700,7 +701,7 @@
   // ------------------------------------------------------------------ uploads
   // connRate：实测的「Worker → 云盘」单连接上传速度（字节/秒），初始保守按 0.2 MB/s，之后用本机保存的实测值。
   const savedRate = Number((() => { try { return localStorage.getItem('wopan.connRate'); } catch (_) { return 0; } })());
-  const uploads = { queue: [], active: 0, max: 3, reloadTimer: null, connRate: savedRate > 16 * 1024 && savedRate < 64 * 1024 * 1024 ? savedRate : 0.2 * 1024 * 1024 };
+  const uploads = { queue: [], active: 0, max: 3, reloadTimer: null, running: new Set(), connRate: savedRate > 16 * 1024 && savedRate < 64 * 1024 * 1024 ? savedRate : 0.2 * 1024 * 1024 };
   // 单个文件同时上传的分片数，以及所有文件合计同时在传的分片上限。
   // 实测：每个分片单连接约 0.3 MB/s，9 路并发时单片耗时不变，云盘也接受乱序分片。
   const PART_CONCURRENCY = 8;
@@ -715,31 +716,121 @@
     if (next) next(); else partSlots.active--;
   };
 
-  function enqueueUploads(fileList) {
+  // ---- 断点续传：每个文件的上传会话和已完成分片记在本机，刷新/断网后可从断点继续。
+  // 上传会话由服务端签发、绑定当前用户和目标目录，24 小时有效；这里按 23 小时过期。
+  const RESUME_KEY = 'wopan.resume.v1';
+  const RESUME_TTL_MS = 23 * 3600 * 1000;
+  const resumeStore = {
+    all() {
+      let m = {};
+      try { m = JSON.parse(localStorage.getItem(RESUME_KEY) || '{}') || {}; } catch (_) { m = {}; }
+      const now = Date.now();
+      for (const k of Object.keys(m)) if (!m[k] || !(now - m[k].created < RESUME_TTL_MS)) delete m[k];
+      return m;
+    },
+    save(m) { try { localStorage.setItem(RESUME_KEY, JSON.stringify(m)); } catch (_) { /* 存储不可用时只是不能续传 */ } },
+    get(fp) { return this.all()[fp] || null; },
+    put(fp, rec) { const m = this.all(); m[fp] = rec; this.save(m); },
+    del(fp) { const m = this.all(); delete m[fp]; this.save(m); },
+    forUser(uid) { return Object.entries(this.all()).filter(([, r]) => r.uid === uid); },
+  };
+  // 文件指纹：用户 + 目标目录 + 名称 + 大小 + 修改时间 + 首尾各 64KB 的哈希，防止把不同内容续到旧会话上。
+  async function fileFingerprint(file, dirId) {
+    const sample = await new Blob([file.slice(0, 65536), file.slice(Math.max(0, file.size - 65536))]).arrayBuffer();
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', sample));
+    const hex = Array.from(digest.slice(0, 12), (b) => b.toString(16).padStart(2, '0')).join('');
+    return [state.user.id, dirId, file.name, file.size, file.lastModified, hex].join('|');
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  window.addEventListener('beforeunload', (e) => {
+    if (uploads.active > 0 || uploads.queue.length) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  function enqueueUploads(fileList, opts = {}) {
     if (!can('write')) return toast('没有上传权限', 'error');
     const files = Array.from(fileList || []).filter((f) => f && f.size >= 0);
     if (!files.length) return;
-    const dir = { ...currentDir() };
+    const dir = opts.dir ? { ...opts.dir } : { ...currentDir() };
     $('uploadPanel').hidden = false;
     for (const file of files) {
       const bar = h('div', { class: 'bar' });
       const status = h('span', { text: '等待中' });
       const cancel = h('button', { class: 'small ghost', text: '取消' });
+      const actions = h('span', { class: 'actions' }, cancel);
       const el = h('div', { class: 'upload-item' },
-        h('div', { class: 'row' }, h('span', { class: 'fname', text: file.name, title: file.name }), cancel),
+        h('div', { class: 'row' }, h('span', { class: 'fname', text: file.name, title: file.name }), actions),
         h('div', { class: 'row muted' }, status, h('span', { text: `${formatSize(file.size)} → ${dir.name}` })),
         h('div', { class: 'track' }, bar));
-      const task = { file, dir, el, bar, status, xhrs: new Set(), cancelled: false, failed: false, done: false };
+      const task = { file, dir, el, bar, status, actions, fp: opts.fp || null, xhrs: new Set(), cancelled: false, failed: false, done: false };
       cancel.onclick = () => {
         task.cancelled = true;
         for (const x of task.xhrs) x.abort();
+        if (task.fp) resumeStore.del(task.fp); // 主动取消 = 放弃已上传的进度
         if (!task.done) setTask(task, '已取消', 'error');
-        cancel.remove();
+        actions.replaceChildren();
       };
       $('uploadList').prepend(el);
       uploads.queue.push(task);
     }
     pumpUploads();
+  }
+
+  // 上传中断（非主动取消）：保留进度，给出「继续」按钮。
+  function interruptTask(task, err) {
+    const rec = task.fp ? resumeStore.get(task.fp) : null;
+    const progress = rec ? `，已完成 ${rec.done.length}/${rec.totalPart} 片` : '';
+    task.el.classList.remove('done');
+    setTask(task, `已中断：${(err && err.message) || '上传失败'}${progress}`, 'error');
+    if (!rec) return;
+    const resume = h('button', { class: 'small primary', text: '继续' });
+    resume.onclick = () => {
+      Object.assign(task, { cancelled: false, failed: false, done: false, xhrs: new Set() });
+      task.el.classList.remove('error');
+      setTask(task, '等待中');
+      resume.remove();
+      uploads.queue.push(task);
+      pumpUploads();
+    };
+    task.actions.prepend(resume);
+  }
+
+  // 刷新页面后：列出本机记录的未完成上传，重新选择同一文件即可从断点继续。
+  function renderPendingUploads() {
+    document.querySelectorAll('.upload-item.pending').forEach((el) => el.remove());
+    const active = new Set();
+    for (const t of uploads.queue) if (t.fp) active.add(t.fp);
+    const pending = resumeStore.forUser(state.user.id).filter(([fp]) => !active.has(fp) && !uploads.running.has(fp));
+    if (!pending.length) return;
+    $('uploadPanel').hidden = false;
+    for (const [fp, rec] of pending) {
+      const pick = h('button', { class: 'small primary', text: '选择文件继续' });
+      const drop = h('button', { class: 'small ghost', text: '放弃' });
+      const bar = h('div', { class: 'bar' });
+      bar.style.width = `${Math.round((rec.done.length / rec.totalPart) * 100)}%`;
+      const el = h('div', { class: 'upload-item pending', 'data-fp': fp },
+        h('div', { class: 'row' }, h('span', { class: 'fname', text: rec.name, title: rec.name }), h('span', { class: 'actions' }, pick, drop)),
+        h('div', { class: 'row muted' },
+          h('span', { text: `未完成：已上传 ${rec.done.length}/${rec.totalPart} 片` }),
+          h('span', { text: `${formatSize(rec.size)} → ${rec.dirName}` })),
+        h('div', { class: 'track' }, bar));
+      drop.onclick = () => { resumeStore.del(fp); el.remove(); updateSummary(); };
+      pick.onclick = () => {
+        const input = h('input', { type: 'file', hidden: true });
+        input.onchange = async () => {
+          const f = input.files && input.files[0];
+          input.remove();
+          if (!f) return;
+          if (f.name !== rec.name || f.size !== rec.size) return toast(`请选择同一个文件：${rec.name}（${formatSize(rec.size)}）`, 'error', 5000);
+          if (await fileFingerprint(f, rec.dirId) !== fp) return toast('文件内容或修改时间与未完成的上传不一致，请重新上传', 'error', 5000);
+          el.remove();
+          enqueueUploads([f], { dir: { id: rec.dirId, name: rec.dirName }, fp });
+        };
+        document.body.append(input);
+        input.click();
+      };
+      $('uploadList').append(el);
+    }
+    updateSummary();
   }
 
   function setTask(task, text, cls) {
@@ -759,8 +850,8 @@
       if (task.cancelled) continue;
       uploads.active++;
       runUpload(task)
-        .catch((e) => { if (!task.cancelled) setTask(task, e.message || '上传失败', 'error'); })
-        .finally(() => { uploads.active--; pumpUploads(); });
+        .catch((e) => { if (!task.cancelled) interruptTask(task, e); })
+        .finally(() => { uploads.active--; if (task.fp) uploads.running.delete(task.fp); pumpUploads(); });
     }
   }
 
@@ -795,15 +886,35 @@
     // 联通云盘拒收空文件；直接失败，不发请求也不重试。
     if (file.size === 0) throw new Error('不支持上传 0 字节文件');
     setTask(task, '准备中');
-    const init = await api('POST', '/api/upload/init', { dir: refOf(dir), fileName: file.name, fileSize: file.size, contentType: file.type || 'application/octet-stream' });
+    task.fp = task.fp || await fileFingerprint(file, dir.id);
+    uploads.running.add(task.fp);
+    // 直接重新拖入同一文件也算续传：移除对应的「未完成」条目
+    document.querySelectorAll('.upload-item.pending').forEach((el) => { if (el.dataset.fp === task.fp) el.remove(); });
+    let rec = resumeStore.get(task.fp);
+    if (!rec) {
+      const created = await api('POST', '/api/upload/init', { dir: refOf(dir), fileName: file.name, fileSize: file.size, contentType: file.type || 'application/octet-stream' });
+      rec = { uid: state.user.id, session: created.session, partSize: created.partSize, totalPart: created.totalPart, done: [], name: file.name, size: file.size, dirId: dir.id, dirName: dir.name, created: Date.now() };
+      resumeStore.put(task.fp, rec);
+    }
+    const init = rec;
     const total = init.totalPart;
+    const doneSet = new Set(rec.done);
+    const markDone = (i) => {
+      doneSet.add(i);
+      const cur = resumeStore.get(task.fp);
+      if (cur) { cur.done = Array.from(doneSet); resumeStore.put(task.fp, cur); }
+    };
     const loaded = new Array(total + 1).fill(0);   // 浏览器已发出的字节（会先进 Cloudflare 边缘缓存）
     const sentAt = new Array(total + 1).fill(0);   // 分片开始发送的时间
     const sizes = new Array(total + 1).fill(0);
     const started = Date.now();
-    let doneParts = 0;
+    const partBytes = (i) => Math.min(i * init.partSize, file.size) - (i - 1) * init.partSize;
+    let doneParts = doneSet.size;
     let doneBytes = 0;
-    let note = '';
+    for (const i of doneSet) doneBytes += partBytes(i);
+    const resumedBytes = doneBytes; // 续传前已完成的量不计入本次速度
+    let note = doneSet.size ? `续传：已完成 ${doneSet.size}/${total} 片` : '';
+    if (note) setTimeout(() => { if (note.startsWith('续传')) note = ''; }, 2500);
     // 浏览器的上传进度只代表数据到了 Cloudflare 边缘，真正转给云盘要慢得多，且分片要整片完成才有回执。
     // 进行中的分片按「已用时间 / 预计耗时」估算：预计耗时内线性走到 80%，超时后缓慢逼近 99%，
     // 线路比预期慢时也不会卡住；不超过浏览器已发出的量。单连接速度按完成的分片校准并保存在本机。
@@ -826,7 +937,7 @@
       const bytes = estimate();
       const pct = Math.min(100, (bytes / file.size) * 100);
       const secs = (Date.now() - started) / 1000;
-      const speed = secs >= 2 ? `，${formatSize(bytes / secs)}/s` : '';
+      const speed = secs >= 2 ? `，${formatSize(Math.max(0, bytes - resumedBytes) / secs)}/s` : '';
       task.bar.style.width = `${pct.toFixed(1)}%`;
       setTask(task, note || `上传中 ${pct.toFixed(0)}%（已完成 ${doneParts}/${total} 片${speed}）`);
     };
@@ -838,6 +949,15 @@
       try {
         for (let attempt = 0; ; attempt++) {
           if (stopped()) throw new ApiError(0, '已取消', 'aborted');
+          if (!navigator.onLine) {
+            // 断网：不消耗重试次数，恢复联网后自动继续。
+            note = '网络已断开，恢复后自动继续…';
+            showProgress();
+            while (!navigator.onLine && !stopped()) await sleep(1000);
+            note = '';
+            attempt = 0;
+            if (stopped()) throw new ApiError(0, '已取消', 'aborted');
+          }
           sizes[i] = blob.size;
           sentAt[i] = Date.now();
           loaded[i] = 0;
@@ -847,11 +967,12 @@
           } catch (e) {
             sentAt[i] = 0;
             loaded[i] = 0;
-            const retryable = e.status === 0 || e.status >= 500;
-            if (stopped() || !retryable || e.code === 'aborted' || attempt >= 2) throw e;
-            note = `分片 ${i} 失败，重试中…`;
+            const retryable = (e.status === 0 && e.code !== 'aborted') || e.status === 429 || e.status >= 500;
+            if (stopped() || !retryable || attempt >= 5) throw e;
+            const wait = Math.min(30, 2 ** attempt);
+            note = navigator.onLine ? `分片 ${i} 失败，${wait} 秒后重试…` : '网络已断开，恢复后自动继续…';
             showProgress();
-            await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+            for (let t = 0; t < wait * 2 && !stopped() && navigator.onLine; t++) await sleep(500);
             note = '';
           }
         }
@@ -866,12 +987,13 @@
       }
       sentAt[i] = 0;
       loaded[i] = 0;
+      markDone(i);
       doneBytes += blob.size;
       doneParts++;
       showProgress();
     };
     // 云盘单连接很慢（约 0.3 MB/s），所有分片并行发送；云盘在收齐全部分片后合并，与顺序无关。
-    const queue = Array.from({ length: total }, (_, k) => k + 1);
+    const queue = Array.from({ length: total }, (_, k) => k + 1).filter((i) => !doneSet.has(i));
     try {
       await Promise.all(Array.from({ length: Math.min(PART_CONCURRENCY, queue.length) }, async () => {
         while (queue.length && !stopped()) await uploadPart(queue.shift());
@@ -880,14 +1002,22 @@
     } catch (e) {
       task.failed = true;
       for (const x of task.xhrs) x.abort();
+      // 续用的会话已失效（过期、密钥轮换、权限变化）：丢弃记录，从头重传一次。
+      if (e.code === 'bad_upload_session' && doneSet.size && !task.restarted) {
+        clearInterval(ticker);
+        resumeStore.del(task.fp);
+        Object.assign(task, { restarted: true, failed: false, xhrs: new Set() });
+        return runUpload(task);
+      }
       throw e;
     } finally {
       clearInterval(ticker);
     }
+    resumeStore.del(task.fp);
     task.done = true;
     task.bar.style.width = '100%';
     setTask(task, '已完成', 'done');
-    task.el.querySelector('button')?.remove();
+    task.actions.replaceChildren();
     if (currentDir() && currentDir().id === dir.id) {
       clearTimeout(uploads.reloadTimer);
       uploads.reloadTimer = setTimeout(() => load(state.page), 600);
