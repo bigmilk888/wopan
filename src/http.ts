@@ -93,12 +93,6 @@ export function contentDisposition(type: "inline" | "attachment", filename: stri
   return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(cleaned)}`;
 }
 
-export function clientIp(request: Request, allowTestIp = false): string {
-  // TEST_IP_HEADER is set only by the security harness. Production must leave it unset;
-  // otherwise a client could forge X-Test-IP and dodge per-IP login limits.
-  if (allowTestIp) {
-    const testIp = request.headers.get("X-Test-IP");
-    if (testIp && /^[0-9a-fA-F:.]+$/.test(testIp)) return testIp.slice(0, 64);
-  }
+export function clientIp(request: Request): string {
   return (request.headers.get("CF-Connecting-IP") || "unknown").slice(0, 64);
 }

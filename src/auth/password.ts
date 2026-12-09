@@ -7,7 +7,44 @@ export interface PasswordHash {
 }
 
 export const MIN_PASSWORD_LENGTH = 8;
+/** Replacing a generated initial password requires a longer secret. */
+export const MIN_REPLACEMENT_PASSWORD_LENGTH = 12;
 export const MAX_PASSWORD_LENGTH = 256;
+
+const PW_UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+const PW_LOWER = "abcdefghijkmnopqrstuvwxyz";
+const PW_DIGITS = "23456789";
+const PW_SYMBOLS = "!@#$%^*-_+=";
+
+function pickChar(alphabet: string): string {
+  const max = 256 - (256 % alphabet.length);
+  let n = 0;
+  do {
+    n = crypto.getRandomValues(new Uint8Array(1))[0];
+  } while (n >= max);
+  return alphabet[n % alphabet.length];
+}
+
+/** 20-character password from a CSPRNG. Skips ambiguous glyphs (0/O, 1/l/I). */
+export function generatePassword(length = 20): string {
+  const sets = [PW_UPPER, PW_LOWER, PW_DIGITS, PW_SYMBOLS];
+  const all = sets.join("");
+  const chars = sets.map((set) => pickChar(set));
+  while (chars.length < length) chars.push(pickChar(all));
+  for (let i = chars.length - 1; i > 0; i--) {
+    const span = i + 1;
+    const max = 256 - (256 % span);
+    let n = 0;
+    do {
+      n = crypto.getRandomValues(new Uint8Array(1))[0];
+    } while (n >= max);
+    const j = n % span;
+    const swap = chars[i];
+    chars[i] = chars[j];
+    chars[j] = swap;
+  }
+  return chars.join("");
+}
 
 async function pbkdf2(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey("raw", utf8(password), "PBKDF2", false, ["deriveBits"]);

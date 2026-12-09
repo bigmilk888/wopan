@@ -29,13 +29,15 @@ async function freePort(): Promise<number> {
 export interface Harness {
   mock: MockWopan;
   base: string;
+  dir: string;
   stop(): Promise<void>;
 }
 
-export async function startHarness(extraVars: Record<string, string> = {}): Promise<Harness> {
+export async function startHarness(extraVars: Record<string, string> = {}, opts: { dir?: string; keep?: boolean } = {}): Promise<Harness> {
   const mock = new MockWopan();
   await mock.start();
-  const dir = mkdtempSync(join(tmpdir(), "wopan-test-"));
+  const dir = opts.dir ?? mkdtempSync(join(tmpdir(), "wopan-test-"));
+  const keep = opts.keep === true;
   const port = await freePort();
   writeFileSync(
     join(dir, "wrangler.toml"),
@@ -64,8 +66,6 @@ new_sqlite_classes = ["ControlPlane"]
     WOPAN_REFRESH_TOKEN: mock.state.refreshToken,
     // Keep tests fast; production default is 100k.
     PBKDF2_ITERATIONS: "10000",
-    // Lets tests distinguish login sources. Production wrangler.toml does not set this.
-    TEST_IP_HEADER: "1",
     ...extraVars,
   };
   writeFileSync(join(dir, ".dev.vars"), Object.entries(vars).map(([k, v]) => `${k}=${v}`).join("\n"));
@@ -99,12 +99,20 @@ new_sqlite_classes = ["ControlPlane"]
   return {
     mock,
     base,
+    dir,
     async stop() {
-      child.kill("SIGTERM");
-      await new Promise((r) => setTimeout(r, 300));
-      if (child.exitCode === null) child.kill("SIGKILL");
+      if (child.exitCode === null) {
+        child.kill("SIGTERM");
+        await new Promise<void>((resolve) => {
+          const done = () => resolve();
+          child.once("exit", done);
+          setTimeout(() => {
+            if (child.exitCode === null) child.kill("SIGKILL");
+          }, 1500);
+        });
+      }
       await mock.stop();
-      rmSync(dir, { recursive: true, force: true });
+      if (!keep) rmSync(dir, { recursive: true, force: true });
       if (process.env.DEBUG_WRANGLER) console.log(log);
     },
   };

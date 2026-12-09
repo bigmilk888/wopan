@@ -74,6 +74,7 @@
     if (!res.ok) {
       const err = new ApiError(res.status, (data && data.error) || `请求失败（${res.status}）`, data && data.code);
       if (res.status === 401 && !opts.allow401) showLogin(err.message);
+      if (data && data.code === 'must_change_password') showForcePassword();
       if ((err.code === 'bad_cap' || err.code === 'cap_expired') && !opts.noCapRecovery) {
         toast('访问凭证已更新，正在刷新列表…', 'error');
         setTimeout(() => load(state.page), 0);
@@ -178,6 +179,16 @@
     if (top) top.close();
   });
 
+  function showOneTimePassword(username, password) {
+    modal({
+      title: `${username} 的初始密码`,
+      body: h('div', null,
+        h('p', { class: 'muted', text: '此密码只显示这一次，请立即复制并交给用户。关闭后无法再查看。用户登录后必须设置新密码。' }),
+        copyRow(password),
+      ),
+    });
+  }
+
   function copyRow(value, label = '复制') {
     const input = h('input', { value, readonly: true });
     return h('div', { class: 'copy-row' }, input, h('button', {
@@ -229,6 +240,7 @@
   function showLogin(message) {
     state.user = null;
     $('appView').hidden = true;
+    $('passwordView').hidden = true;
     $('topActions').hidden = true;
     $('uploadPanel').hidden = true;
     while (modalStack.length) modalStack[modalStack.length - 1].close();
@@ -236,6 +248,42 @@
     $('loginError').textContent = message && message !== '请先登录' ? message : '';
     setTimeout(() => $('loginUser').focus(), 0);
   }
+
+  function showForcePassword() {
+    $('loginView').hidden = true;
+    $('appView').hidden = true;
+    $('topActions').hidden = true;
+    $('uploadPanel').hidden = true;
+    $('passwordView').hidden = false;
+    $('passwordError').textContent = '';
+    setTimeout(() => $('oldPass').focus(), 0);
+  }
+
+  $('passwordLogout').onclick = async () => {
+    try { await api('POST', '/api/auth/logout', {}, { allow401: true }); } catch (_) { /* still leave */ }
+    showLogin();
+  };
+  $('passwordForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('passwordError').textContent = '';
+    const oldPassword = $('oldPass').value;
+    const newPassword = $('newPass').value;
+    if (newPassword.length < 12) { $('passwordError').textContent = '新密码至少 12 位'; return; }
+    if (newPassword !== $('newPass2').value) { $('passwordError').textContent = '两次输入的新密码不一致'; return; }
+    if (newPassword === oldPassword) { $('passwordError').textContent = '新密码不能与当前密码相同'; return; }
+    $('passwordSubmit').disabled = true;
+    try {
+      await api('POST', '/api/me/password', { oldPassword, newPassword });
+      $('oldPass').value = '';
+      $('newPass').value = '';
+      $('newPass2').value = '';
+      await boot();
+    } catch (err) {
+      $('passwordError').textContent = err.message;
+    } finally {
+      $('passwordSubmit').disabled = false;
+    }
+  });
 
   $('loginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -266,7 +314,9 @@
     state.root = me.root;
     state.stack = [me.root];
     state.page = 0;
+    if (me.user.mustChangePassword) return showForcePassword();
     $('loginView').hidden = true;
+    $('passwordView').hidden = true;
     $('appView').hidden = false;
     $('topActions').hidden = false;
     $('userName').textContent = me.user.username;
@@ -928,11 +978,15 @@
       const ops = h('div', { class: 'ops' },
         h('button', {
           class: 'small', text: '重置密码', onclick: async () => {
-            const pw = await promptText({ title: `重置 ${u.username} 的密码`, label: '新密码（至少 8 位）', type: 'password' });
-            if (!pw) return;
-            try { await api('PATCH', `/api/admin/users/${u.id}`, { password: pw }); toast('密码已重置，该用户需重新登录'); } catch (e) { fail(e); }
+            if (!(await confirmBox(`将为「${u.username}」生成新的初始密码。此密码只显示一次，对方下次登录必须修改。`, { ok: '生成' }))) return;
+            try {
+              const { password } = await api('POST', `/api/admin/users/${u.id}/reset-password`, {});
+              showOneTimePassword(u.username, password);
+              rerender();
+            } catch (e) { fail(e); }
           },
         }),
+        u.frozen ? h('button', { class: 'small', text: '解冻', onclick: async () => { try { await api('POST', `/api/admin/users/${u.id}/unfreeze`, {}); toast('已解冻'); rerender(); } catch (e) { fail(e); } } }) : null,
         h('button', { class: 'small', text: '踢下线', onclick: async () => { try { await api('POST', `/api/admin/users/${u.id}/revoke`, {}); toast('已使该用户所有会话失效'); } catch (e) { fail(e); } } }),
         self ? null : h('button', { class: 'small', text: u.disabled ? '启用' : '禁用', onclick: async () => { try { await api('PATCH', `/api/admin/users/${u.id}`, { disabled: !u.disabled }); rerender(); } catch (e) { fail(e); } } }),
         self ? null : h('button', {
@@ -945,14 +999,17 @@
         h('td', { text: u.username + (self ? '（我）' : '') }),
         h('td', null, role),
         h('td', null, h('span', { text: `${u.rootName} ` }), rootBtn),
-        h('td', null, h('span', { class: `status-pill ${u.disabled ? 'bad' : 'ok'}`, text: u.disabled ? '已禁用' : '正常' })),
+        h('td', null,
+          u.frozen ? h('span', { class: 'status-pill bad', text: '已冻结' }) : null,
+          u.disabled ? h('span', { class: 'status-pill bad', text: '已禁用' }) : null,
+          !u.frozen && !u.disabled ? h('span', { class: 'status-pill ok', text: '正常' }) : null,
+        ),
         h('td', { class: 'muted', text: u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString('zh-CN', { hour12: false }) : '从未' }),
         h('td', null, ops)));
     }
     table.append(tbody);
 
     const name = h('input', { placeholder: '字母/数字/._-', maxlength: 32 });
-    const pw = h('input', { type: 'password', placeholder: '至少 8 位', autocomplete: 'new-password' });
     const role = roleSelect('viewer');
     let root = null;
     const rootLabel = h('span', { class: 'muted', text: '全部文件' });
@@ -960,8 +1017,9 @@
     create.onclick = async () => {
       create.disabled = true;
       try {
-        await api('POST', '/api/admin/users', { username: name.value.trim(), password: pw.value, role: role.value, ...(root ? { root } : {}) });
-        toast('用户已创建');
+        const created = await api('POST', '/api/admin/users', { username: name.value.trim(), role: role.value, ...(root ? { root } : {}) });
+        name.value = '';
+        showOneTimePassword(created.user.username, created.password);
         rerender();
       } catch (e) { fail(e); } finally { create.disabled = false; }
     };
@@ -970,7 +1028,6 @@
       h('div', { class: 'section-title', text: '新建用户' }),
       h('div', { class: 'form-grid' },
         h('div', null, h('label', { class: 'field', text: '用户名' }), name),
-        h('div', null, h('label', { class: 'field', text: '初始密码' }), pw),
         h('div', null, h('label', { class: 'field', text: '角色' }), role),
         h('div', null, h('label', { class: 'field', text: '根目录' }), h('div', null, rootLabel, ' ', h('button', {
           class: 'small', text: '选择', onclick: async () => {
@@ -981,7 +1038,7 @@
           },
         }))),
         create),
-      h('div', { class: 'muted', text: '只读：浏览/预览/下载；编辑：另可上传、新建、重命名、移动、复制、删除、分享；管理员：全部权限。用户只能看到其根目录及以下内容。' }));
+      h('div', { class: 'muted', text: '创建后由服务器生成初始密码，只显示一次。用户首次登录必须改成自己的密码（至少 12 位）。只读：浏览/预览/下载；编辑：另可上传、新建、重命名、移动、复制、删除、分享；管理员：全部权限。用户只能看到其根目录及以下内容。' }));
   }
 
   async function aclTab(panel) {

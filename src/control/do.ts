@@ -9,7 +9,7 @@
  */
 import { DurableObject } from "cloudflare:workers";
 import { deriveKey, hmac } from "../auth/keys";
-import { hashPassword, validatePasswordStrength, verifyPassword } from "../auth/password";
+import { generatePassword, hashPassword, MIN_REPLACEMENT_PASSWORD_LENGTH, validatePasswordStrength, verifyPassword } from "../auth/password";
 import { DEFAULT_BASE_URL, pbkdf2Iterations, type Env } from "../env";
 import { b64urlEncode, randomHex } from "../util/encoding";
 import { refreshTokens, type WopanTokens } from "../wopan/protocol";
@@ -17,8 +17,7 @@ import type { AclSnapshot, AuditEntry, AuditRow, Result, Role, UserRecord, UserP
 import { ROLES } from "./types";
 
 const USERNAME_RE = /^[A-Za-z0-9_.-]{2,32}$/;
-const LOGIN_USER_LIMIT = 5;
-const LOGIN_IP_LIMIT = 30;
+const LOGIN_FREEZE_AFTER = 5;
 const LOGIN_WINDOW = 15 * 60;
 const AUDIT_KEEP = 20_000;
 const REFRESH_FAILURE_COOLDOWN_MS = 30_000;
@@ -57,6 +56,9 @@ export class ControlPlane extends DurableObject<Env> {
           pw_iter INTEGER NOT NULL,
           token_ver INTEGER NOT NULL DEFAULT 1,
           disabled INTEGER NOT NULL DEFAULT 0,
+          failed_logins INTEGER NOT NULL DEFAULT 0,
+          frozen INTEGER NOT NULL DEFAULT 0,
+          must_change_password INTEGER NOT NULL DEFAULT 0,
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL,
           last_login_at INTEGER
@@ -84,6 +86,13 @@ export class ControlPlane extends DurableObject<Env> {
           parent_id TEXT NOT NULL
         );
       `);
+      const cols = new Set(this.sql.exec("PRAGMA table_info(users)").toArray().map((r) => String(r.name)));
+      const add = (name: string, ddl: string) => {
+        if (!cols.has(name)) this.sql.exec(ddl);
+      };
+      add("failed_logins", "ALTER TABLE users ADD COLUMN failed_logins INTEGER NOT NULL DEFAULT 0");
+      add("frozen", "ALTER TABLE users ADD COLUMN frozen INTEGER NOT NULL DEFAULT 0");
+      add("must_change_password", "ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0");
     });
   }
 
@@ -113,6 +122,8 @@ export class ControlPlane extends DurableObject<Env> {
       rootName: String(row.root_name),
       tokenVer: Number(row.token_ver),
       disabled: Number(row.disabled) === 1,
+      frozen: Number(row.frozen) === 1,
+      mustChangePassword: Number(row.must_change_password) === 1,
       createdAt: Number(row.created_at),
       lastLoginAt: row.last_login_at === null ? null : Number(row.last_login_at),
     };
@@ -143,6 +154,7 @@ export class ControlPlane extends DurableObject<Env> {
     if (!USERNAME_RE.test(username)) return fail(503, "ADMIN_USERNAME 格式不正确", "not_configured");
 
     const fp = b64urlEncode(await hmac(await deriveKey(secret, "bootstrap"), `${username}\n${password}`));
+    this.thawAdminIfSecretChanged(fp, username);
     if (this.bootstrapChecked === fp) return ok(true);
     if (this.meta("bootstrap_fp") !== fp) {
       const now = Date.now();
@@ -150,7 +162,7 @@ export class ControlPlane extends DurableObject<Env> {
       const existing = this.userRow("username", username);
       if (existing) {
         this.sql.exec(
-          "UPDATE users SET role = 'admin', root_id = '0', root_name = '全部文件', pw_hash = ?, pw_salt = ?, pw_iter = ?, token_ver = token_ver + 1, disabled = 0, updated_at = ? WHERE id = ?",
+          "UPDATE users SET role = 'admin', root_id = '0', root_name = '全部文件', pw_hash = ?, pw_salt = ?, pw_iter = ?, token_ver = token_ver + 1, disabled = 0, failed_logins = 0, frozen = 0, must_change_password = 0, updated_at = ? WHERE id = ?",
           pw.hash, pw.salt, pw.iterations, now, String(existing.id),
         );
       } else {
@@ -164,6 +176,28 @@ export class ControlPlane extends DurableObject<Env> {
     }
     this.bootstrapChecked = fp;
     return ok(true);
+  }
+
+  /**
+   * The bootstrap admin's freeze is tied to the ADMIN_PASSWORD fingerprint that was current
+   * when the freeze happened. A different secret unfreezes that account.
+   */
+  private thawAdminIfSecretChanged(fp: string, username: string): void {
+    const stored = this.meta("admin_freeze_fp");
+    const uid = this.meta("admin_freeze_uid");
+    if (!stored || !uid || stored === fp) return;
+    this.sql.exec("UPDATE users SET failed_logins = 0, frozen = 0, updated_at = ? WHERE id = ?", Date.now(), uid);
+    this.sql.exec("DELETE FROM meta WHERE key IN ('admin_freeze_fp', 'admin_freeze_uid')");
+    this.writeAudit({ uid, username, action: "user_unfreeze", target: username, ip: "system", ok: true, detail: "admin_password_changed" });
+  }
+
+  private rememberAdminFreeze(row: Row): void {
+    const adminName = (this.env.ADMIN_USERNAME || "admin").trim();
+    if (String(row.username).toLowerCase() !== adminName.toLowerCase()) return;
+    const fp = this.meta("bootstrap_fp");
+    if (!fp) return;
+    this.setMeta("admin_freeze_fp", fp);
+    this.setMeta("admin_freeze_uid", String(row.id));
   }
 
   private rateCheck(key: string, limit: number): number {
@@ -201,43 +235,43 @@ export class ControlPlane extends DurableObject<Env> {
     const boot = await this.ensureBootstrap();
     if (!boot.ok) return boot;
     const username = String(usernameRaw || "").trim().slice(0, 64);
-    // Key the hard lock by username+IP. A remote attacker must not be able to freeze the
-    // account for the real user, who signs in from a different address. One source is still
-    // capped at LOGIN_USER_LIMIT, and one IP is capped across usernames by LOGIN_IP_LIMIT.
-    const source = String(ip || "unknown").slice(0, 64);
-    const userKey = `login:ui:${username.toLowerCase()}:${source}`;
-    const ipKey = `login:ip:${source}`;
-    const locked = Math.max(this.rateCheck(userKey, LOGIN_USER_LIMIT), this.rateCheck(ipKey, LOGIN_IP_LIMIT));
-    if (locked > 0) {
-      this.writeAudit({ uid: null, username, action: "login", target: username, ip, ok: false, detail: "rate_limited" });
-      return fail(429, `登录失败次数过多，请 ${Math.ceil(locked / 60)} 分钟后再试`, "rate_limited", locked);
-    }
-
     const row = USERNAME_RE.test(username) ? this.userRow("username", username) : undefined;
+    const attempt = String(password ?? "").slice(0, 256);
     let valid = false;
     if (row) {
-      valid = await verifyPassword(String(password ?? "").slice(0, 256), {
+      valid = await verifyPassword(attempt, {
         hash: String(row.pw_hash), salt: String(row.pw_salt), iterations: Number(row.pw_iter),
       });
     } else {
-      // Equalise timing so usernames cannot be enumerated.
+      // Equalise timing so usernames cannot be enumerated. Unknown names never create rows.
       this.dummyHash ??= hashPassword("dummy-password", pbkdf2Iterations(this.env));
-      await verifyPassword(String(password ?? ""), await this.dummyHash);
+      await verifyPassword(attempt, await this.dummyHash);
     }
     if (!row || !valid) {
-      this.rateIncrement(userKey, LOGIN_WINDOW);
-      this.rateIncrement(ipKey, LOGIN_WINDOW);
+      if (row && Number(row.frozen) !== 1) {
+        const next = Number(row.failed_logins ?? 0) + 1;
+        const frozen = next >= LOGIN_FREEZE_AFTER ? 1 : 0;
+        this.sql.exec(
+          "UPDATE users SET failed_logins = ?, frozen = ?, updated_at = ? WHERE id = ?",
+          next, frozen, Date.now(), String(row.id),
+        );
+        if (frozen) this.rememberAdminFreeze(row);
+      }
+      // Same message for unknown users, wrong passwords, and wrong passwords on a frozen account.
       this.writeAudit({ uid: row ? String(row.id) : null, username, action: "login", target: username, ip, ok: false, detail: "bad_credentials" });
       return fail(401, "用户名或密码错误", "bad_credentials");
+    }
+    if (Number(row.frozen) === 1) {
+      this.writeAudit({ uid: String(row.id), username, action: "login", target: username, ip, ok: false, detail: "frozen" });
+      return fail(403, "账号已冻结，请联系管理员解冻", "account_frozen");
     }
     if (Number(row.disabled) === 1) {
       this.writeAudit({ uid: String(row.id), username, action: "login", target: username, ip, ok: false, detail: "disabled" });
       return fail(403, "账号已被禁用", "account_disabled");
     }
-    this.sql.exec("DELETE FROM rate WHERE key = ?", userKey);
-    this.sql.exec("UPDATE users SET last_login_at = ? WHERE id = ?", Date.now(), String(row.id));
+    this.sql.exec("UPDATE users SET failed_logins = 0, last_login_at = ? WHERE id = ?", Date.now(), String(row.id));
     this.writeAudit({ uid: String(row.id), username: String(row.username), action: "login", target: String(row.username), ip, ok: true });
-    return ok(this.toUser({ ...row, last_login_at: Date.now() }));
+    return ok(this.toUser({ ...row, failed_logins: 0, last_login_at: Date.now() }));
   }
 
   async getUser(id: string): Promise<UserRecord | null> {
@@ -249,24 +283,20 @@ export class ControlPlane extends DurableObject<Env> {
     return this.sql.exec("SELECT * FROM users ORDER BY created_at").toArray().map((r) => this.toUser(r));
   }
 
-  async createUser(input: NewUser): Promise<Result<UserRecord>> {
+  async createUser(input: NewUser): Promise<Result<{ user: UserRecord; password: string }>> {
     const username = String(input.username || "").trim();
     if (!USERNAME_RE.test(username)) return fail(400, "用户名只能包含字母、数字、._-，长度 2-32", "bad_request");
     if (!ROLES.includes(input.role)) return fail(400, "角色无效", "bad_request");
-    try {
-      validatePasswordStrength(input.password);
-    } catch (e) {
-      return fail(400, (e as Error).message, "weak_password");
-    }
     if (this.userRow("username", username)) return fail(409, "用户名已存在", "conflict");
-    const pw = await hashPassword(input.password, pbkdf2Iterations(this.env));
+    const password = generatePassword();
+    const pw = await hashPassword(password, pbkdf2Iterations(this.env));
     const now = Date.now();
     const id = randomHex(8);
     this.sql.exec(
-      "INSERT INTO users (id, username, role, root_id, root_name, pw_hash, pw_salt, pw_iter, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO users (id, username, role, root_id, root_name, pw_hash, pw_salt, pw_iter, must_change_password, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
       id, username, input.role, input.rootId || "0", (input.rootName || "全部文件").slice(0, 255), pw.hash, pw.salt, pw.iterations, now, now,
     );
-    return ok(this.toUser(this.userRow("id", id)!));
+    return ok({ user: this.toUser(this.userRow("id", id)!), password });
   }
 
   async updateUser(id: string, patch: UserPatch): Promise<Result<UserRecord>> {
@@ -288,7 +318,10 @@ export class ControlPlane extends DurableObject<Env> {
         return fail(400, (e as Error).message, "weak_password");
       }
       const pw = await hashPassword(patch.password, pbkdf2Iterations(this.env));
-      this.sql.exec("UPDATE users SET pw_hash = ?, pw_salt = ?, pw_iter = ? WHERE id = ?", pw.hash, pw.salt, pw.iterations, current.id);
+      this.sql.exec(
+        "UPDATE users SET pw_hash = ?, pw_salt = ?, pw_iter = ?, must_change_password = 0 WHERE id = ?",
+        pw.hash, pw.salt, pw.iterations, current.id,
+      );
       bump = true;
     }
     const rootId = patch.rootId ?? current.rootId;
@@ -315,19 +348,46 @@ export class ControlPlane extends DurableObject<Env> {
     const row = this.userRow("id", String(id));
     if (!row) return fail(404, "用户不存在", "not_found");
     const key = `pwchange:${row.id}`;
-    const locked = this.rateCheck(key, LOGIN_USER_LIMIT);
+    const locked = this.rateCheck(key, LOGIN_FREEZE_AFTER);
     if (locked > 0) return fail(429, "尝试次数过多，请稍后再试", "rate_limited", locked);
-    const valid = await verifyPassword(String(oldPassword ?? "").slice(0, 256), {
-      hash: String(row.pw_hash), salt: String(row.pw_salt), iterations: Number(row.pw_iter),
-    });
+    const stored = { hash: String(row.pw_hash), salt: String(row.pw_salt), iterations: Number(row.pw_iter) };
+    const valid = await verifyPassword(String(oldPassword ?? "").slice(0, 256), stored);
     if (!valid) {
       this.rateIncrement(key, LOGIN_WINDOW);
       this.writeAudit({ uid: String(row.id), username: String(row.username), action: "change_password", ip, ok: false });
       return fail(403, "原密码错误", "bad_credentials");
     }
-    const result = await this.updateUser(String(row.id), { password: newPassword });
+    const next = String(newPassword ?? "");
+    if (Number(row.must_change_password) === 1) {
+      if (next.length < MIN_REPLACEMENT_PASSWORD_LENGTH) return fail(400, `新密码至少 ${MIN_REPLACEMENT_PASSWORD_LENGTH} 位`, "weak_password");
+      if (await verifyPassword(next, stored)) return fail(400, "新密码不能与当前密码相同", "same_password");
+    }
+    const result = await this.updateUser(String(row.id), { password: next });
     if (result.ok) this.writeAudit({ uid: String(row.id), username: String(row.username), action: "change_password", ip, ok: true });
     return result;
+  }
+
+  async unfreezeUser(id: string): Promise<Result<UserRecord>> {
+    const row = this.userRow("id", String(id));
+    if (!row) return fail(404, "用户不存在", "not_found");
+    this.sql.exec("UPDATE users SET failed_logins = 0, frozen = 0, updated_at = ? WHERE id = ?", Date.now(), String(row.id));
+    if (this.meta("admin_freeze_uid") === String(row.id)) {
+      this.sql.exec("DELETE FROM meta WHERE key IN ('admin_freeze_fp', 'admin_freeze_uid')");
+    }
+    return ok(this.toUser(this.userRow("id", String(row.id))!));
+  }
+
+  /** Generates a one-time password and forces the user to replace it. The plaintext is not stored. */
+  async resetPassword(id: string): Promise<Result<{ user: UserRecord; password: string }>> {
+    const row = this.userRow("id", String(id));
+    if (!row) return fail(404, "用户不存在", "not_found");
+    const password = generatePassword();
+    const pw = await hashPassword(password, pbkdf2Iterations(this.env));
+    this.sql.exec(
+      "UPDATE users SET pw_hash = ?, pw_salt = ?, pw_iter = ?, must_change_password = 1, token_ver = token_ver + 1, updated_at = ? WHERE id = ?",
+      pw.hash, pw.salt, pw.iterations, Date.now(), String(row.id),
+    );
+    return ok({ user: this.toUser(this.userRow("id", String(row.id))!), password });
   }
 
   /** Revokes a single session id until its token expiry. Other devices stay signed in. */
