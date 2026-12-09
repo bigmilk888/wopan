@@ -41,7 +41,7 @@ async function proxyFile(
   upstreamUrl: string,
   name: string,
   mode: "inline" | "attachment",
-  opts: { crossOrigin?: boolean } = {},
+  opts: { crossOrigin?: boolean; cacheSeconds?: number } = {},
 ): Promise<Response> {
   const forward = new Headers(commonHeaders());
   // Ask for the raw bytes so Content-Length / Content-Range stay byte-accurate.
@@ -68,17 +68,22 @@ async function proxyFile(
   headers.set("Content-Security-Policy", SANDBOX_CSP);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "no-referrer");
-  headers.set("Cache-Control", "private, no-store");
+  headers.set("Cache-Control", opts.cacheSeconds ? `public, max-age=${opts.cacheSeconds}` : "private, no-store");
   headers.set("Cross-Origin-Resource-Policy", opts.crossOrigin ? "cross-origin" : "same-origin");
   return new Response(request.method === "HEAD" ? null : upstream.body, { status: upstream.status, headers });
 }
 
-function redirect(location: string): Response {
-  return new Response(null, {
-    status: 302,
-    headers: { Location: normalizeRedirectUrl(location), ...API_SECURITY_HEADERS },
-  });
+function redirect(location: string, cacheSeconds = 0): Response {
+  const headers: Record<string, string> = { Location: normalizeRedirectUrl(location), ...API_SECURITY_HEADERS };
+  // Public file-bed links may be cached by the viewer's browser so repeat views don't hit the
+  // worker (each hit counts against the daily request quota). Authenticated routes stay no-store.
+  if (cacheSeconds) headers["Cache-Control"] = `public, max-age=${cacheSeconds}`;
+  return new Response(null, { status: 302, headers });
 }
+
+/** Browser cache lifetimes for public file-bed links (also bounds how long a revoked link keeps working in a browser that already opened it). */
+const BED_REDIRECT_CACHE_S = 600;
+const BED_PROXY_CACHE_S = 3600;
 
 // ------------------------------------------------------------------ signed tokens
 
@@ -99,6 +104,19 @@ export function registerTransferRoutes(router: Router): void {
     const file = await openCap(a, queryRef(ctx.url, 1), 1);
     const name = displayName(ctx.url.searchParams.get("name"), "file");
     return proxyFile(ctx.request, await a.wopan.getDownloadUrl(file.fid), name, "inline");
+  });
+
+  // Direct upstream link for <img>/<video>/<audio> playback: one worker request per preview
+  // instead of one per Range request while streaming/seeking. Same exposure as the 302 that
+  // /api/file/download already gives read users; active content (HTML/SVG/text) still goes
+  // through the sandboxed /api/file/view proxy.
+  router.on("GET", "/api/file/link", async (ctx) => {
+    const a = await authed(ctx);
+    requirePermission(a.user, "read");
+    const file = await openCap(a, queryRef(ctx.url, 1), 1);
+    const url = normalizeRedirectUrl(await a.wopan.getDownloadUrl(file.fid));
+    auditUser(a, "preview", file.fid);
+    return json({ url });
   });
 
   // Download: 302 to the upstream direct link (default) or stream through the worker.
@@ -161,9 +179,10 @@ export function registerTransferRoutes(router: Router): void {
     if (!creator || creator.disabled || !hasPermission(creator, "share")) throw new HttpError(410, "链接已失效", "link_revoked");
     const url = await wopanClient(ctx.env).getDownloadUrl(t.fid);
     const name = displayName(t.n, "file");
-    if (ctx.url.searchParams.get("mode") === "proxy") return proxyFile(ctx.request, url, name, "inline", { crossOrigin: true });
-    if (ctx.url.searchParams.get("mode") === "download") return proxyFile(ctx.request, url, name, "attachment", { crossOrigin: true });
-    return redirect(url);
+    const cache = { crossOrigin: true, cacheSeconds: BED_PROXY_CACHE_S };
+    if (ctx.url.searchParams.get("mode") === "proxy") return proxyFile(ctx.request, url, name, "inline", cache);
+    if (ctx.url.searchParams.get("mode") === "download") return proxyFile(ctx.request, url, name, "attachment", cache);
+    return redirect(url, BED_REDIRECT_CACHE_S);
   });
 
   // Old md5-signed links are intentionally no longer accepted.

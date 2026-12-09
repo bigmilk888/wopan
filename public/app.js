@@ -560,12 +560,20 @@
         h('button', { class: 'primary', text: '下载', onclick: () => download(it) }),
       ],
     });
-    if (IMAGE_EXT.includes(ext)) {
-      body.append(h('img', { src: viewUrl, alt: it.name }));
-    } else if (VIDEO_EXT.includes(ext)) {
-      body.append(h('video', { src: viewUrl, controls: true, preload: 'metadata', playsinline: true }));
-    } else if (AUDIO_EXT.includes(ext)) {
-      body.append(h('audio', { src: viewUrl, controls: true, preload: 'metadata' }));
+    const media = IMAGE_EXT.includes(ext) ? ['img', { alt: it.name }]
+      : VIDEO_EXT.includes(ext) ? ['video', { controls: true, preload: 'metadata', playsinline: true }]
+      : AUDIO_EXT.includes(ext) ? ['audio', { controls: true, preload: 'metadata' }] : null;
+    if (media) {
+      // 图片/音视频直接从联通直链加载：拖动进度条的分段请求不再经过 Worker（节省每日请求额度）。
+      // 直链拿不到或加载失败时，回退到经 Worker 代理的地址。
+      const [tag, attrs] = media;
+      body.append(h('div', { class: 'muted', text: '加载中…' }));
+      const show = (src) => {
+        const el = h(tag, { ...attrs, src });
+        if (src !== viewUrl) el.addEventListener('error', () => { el.src = viewUrl; }, { once: true });
+        body.replaceChildren(el);
+      };
+      api('GET', `/api/file/link?${qs(it)}`).then((d) => show(d && d.url ? d.url : viewUrl), () => show(viewUrl));
     } else if (ext === 'pdf') {
       body.append(h('div', { class: 'muted', text: 'PDF 请点击「在新标签打开」查看，或直接下载。' }));
     } else if (TEXT_EXT.includes(ext) || it.size < 256 * 1024 && ext === '') {
@@ -690,7 +698,8 @@
   }
 
   // ------------------------------------------------------------------ uploads
-  const uploads = { queue: [], active: 0, max: 3, reloadTimer: null };
+  // connRate：实测的「Worker → 云盘」单连接上传速度（字节/秒），初始按实测约 0.3 MB/s。
+  const uploads = { queue: [], active: 0, max: 3, reloadTimer: null, connRate: 0.3 * 1024 * 1024 };
   // 单个文件同时上传的分片数，以及所有文件合计同时在传的分片上限。
   // 实测：每个分片单连接约 0.3 MB/s，9 路并发时单片耗时不变，云盘也接受乱序分片。
   const PART_CONCURRENCY = 8;
@@ -787,21 +796,35 @@
     setTask(task, '准备中');
     const init = await api('POST', '/api/upload/init', { dir: refOf(dir), fileName: file.name, fileSize: file.size, contentType: file.type || 'application/octet-stream' });
     const total = init.totalPart;
-    const loaded = new Array(total + 1).fill(0);
+    const loaded = new Array(total + 1).fill(0);   // 浏览器已发出的字节（会先进 Cloudflare 边缘缓存）
+    const sentAt = new Array(total + 1).fill(0);   // 分片开始发送的时间
+    const sizes = new Array(total + 1).fill(0);
     const started = Date.now();
     let doneParts = 0;
     let doneBytes = 0;
-    const showProgress = () => {
-      // 浏览器发出的字节会先被 Cloudflare 边缘缓存，再慢慢转给云盘；
-      // 已完成的分片算满，进行中的分片只算一半，速度只按已完成的分片计算。
-      let inflight = 0;
-      for (let i = 1; i <= total; i++) inflight += loaded[i];
-      const pct = Math.min(100, ((doneBytes + inflight / 2) / file.size) * 100);
-      const secs = (Date.now() - started) / 1000;
-      const speed = doneBytes && secs > 2 ? `，${formatSize(doneBytes / secs)}/s` : '';
-      task.bar.style.width = `${pct.toFixed(1)}%`;
-      setTask(task, `上传中 ${pct.toFixed(0)}%（${doneParts}/${total} 分片${speed}）`);
+    let note = '';
+    // 浏览器的上传进度只代表数据到了 Cloudflare 边缘，真正转给云盘要慢得多，且分片要整片完成才有回执。
+    // 所以进行中的分片按「已用时间 × 实测单连接速度」估算，不超过浏览器已发出的量，也不超过该片的 95%；
+    // 单连接速度每完成一片就按实测值校准，并在后续文件间沿用。
+    const estimate = () => {
+      const now = Date.now();
+      let bytes = doneBytes;
+      for (let i = 1; i <= total; i++) {
+        if (!sentAt[i]) continue;
+        bytes += Math.min(loaded[i], uploads.connRate * (now - sentAt[i]) / 1000, sizes[i] * 0.95);
+      }
+      return bytes;
     };
+    const showProgress = () => {
+      if (task.cancelled || task.failed || task.done) return;
+      const bytes = estimate();
+      const pct = Math.min(100, (bytes / file.size) * 100);
+      const secs = (Date.now() - started) / 1000;
+      const speed = secs >= 2 ? `，${formatSize(bytes / secs)}/s` : '';
+      task.bar.style.width = `${pct.toFixed(1)}%`;
+      setTask(task, note || `上传中 ${pct.toFixed(0)}%（${doneParts}/${total} 分片${speed}）`);
+    };
+    const ticker = setInterval(showProgress, 1000);
     const stopped = () => task.cancelled || task.failed;
     const uploadPart = async (i) => {
       const blob = file.slice((i - 1) * init.partSize, Math.min(i * init.partSize, file.size));
@@ -809,20 +832,30 @@
       try {
         for (let attempt = 0; ; attempt++) {
           if (stopped()) throw new ApiError(0, '已取消', 'aborted');
+          sizes[i] = blob.size;
+          sentAt[i] = Date.now();
+          loaded[i] = 0;
           try {
-            await sendPart(task, init.session, i, blob, (n) => { loaded[i] = n; showProgress(); });
+            await sendPart(task, init.session, i, blob, (n) => { loaded[i] = n; });
             break;
           } catch (e) {
+            sentAt[i] = 0;
             loaded[i] = 0;
             const retryable = e.status === 0 || e.status >= 500;
             if (stopped() || !retryable || e.code === 'aborted' || attempt >= 2) throw e;
-            setTask(task, `分片 ${i} 失败，重试中…`);
+            note = `分片 ${i} 失败，重试中…`;
+            showProgress();
             await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+            note = '';
           }
         }
       } finally {
         releasePartSlot();
       }
+      const secs = Math.max(1, (Date.now() - sentAt[i]) / 1000);
+      // 只用接近整片大小的分片校准（末尾小分片耗时主要是固定开销）。
+      if (blob.size >= init.partSize / 2) uploads.connRate = uploads.connRate * 0.5 + (blob.size / secs) * 0.5;
+      sentAt[i] = 0;
       loaded[i] = 0;
       doneBytes += blob.size;
       doneParts++;
@@ -839,6 +872,8 @@
       task.failed = true;
       for (const x of task.xhrs) x.abort();
       throw e;
+    } finally {
+      clearInterval(ticker);
     }
     task.done = true;
     task.bar.style.width = '100%';

@@ -542,6 +542,30 @@ describe("安全的内容输出", () => {
   });
 });
 
+describe("媒体直链（/api/file/link）", () => {
+  it("有读权限可拿到直链；伪造凭证、受限文件、未登录都拒绝", async () => {
+    const root = await rootOf(viewer);
+    const f = await find(viewer, root, "hello.txt");
+    const r = await viewer.get(`/api/file/link?${qs(f)}`);
+    assert.equal(r.status, 200);
+    const { url } = await body(r);
+    assert.match(url, /^https?:\/\//);
+    assert.equal(r.headers.get("cache-control"), "no-store");
+    const forged = { ...f, cap: forgeCap("wrong-secret-wrong-secret-wrong-secret", { uid: users.viewer1.id, rootId: "0", aclVersion: 0, type: 1, id: f.id, fid: f.fid }) };
+    assert.equal((await viewer.get(`/api/file/link?${qs(forged)}`)).status, 403);
+    assert.equal((await viewer.get(`/api/file/link?${qs({ ...f, fid: "Ff_salary" })}`)).status, 403, "换 fid 越权");
+    assert.equal((await fetch(`${h.base}/api/file/link?${qs(f)}`)).status, 401);
+  });
+
+  it("页面 CSP 只为联通域名放开图片/媒体", async () => {
+    const csp = (await fetch(`${h.base}/`)).headers.get("content-security-policy") || "";
+    assert.match(csp, /img-src 'self' data: blob: https:\/\/\*\.pan\.wo\.cn:\*;/);
+    assert.match(csp, /media-src 'self' blob: https:\/\/\*\.pan\.wo\.cn:\*;/);
+    assert.match(csp, /script-src 'self';/);
+    assert.match(csp, /connect-src 'self';/);
+  });
+});
+
 describe("文件床签名链接", () => {
   let link = "";
   it("编辑者可生成，匿名可访问；篡改/过期/旧版链接被拒", async () => {
@@ -564,6 +588,23 @@ describe("文件床签名链接", () => {
     const expired = sign(APP_SECRET, "bed", { ...decodePayload(token), exp: Math.floor(Date.now() / 1000) - 1 });
     assert.equal((await fetch(`${h.base}/b/${expired}`, { redirect: "manual" })).status, 410);
     assert.equal((await fetch(`${h.base}/api/bed?fid=Ff_hello&sign=0123`, { redirect: "manual" })).status, 410);
+  });
+
+  it("文件床链接可被浏览器缓存（省请求额度）；登录态下载仍禁止缓存", async () => {
+    const redirect = await fetch(link, { redirect: "manual" });
+    assert.equal(redirect.status, 302);
+    assert.equal(redirect.headers.get("cache-control"), "public, max-age=600");
+    const proxied = await fetch(`${link}?mode=proxy`);
+    assert.equal(proxied.headers.get("cache-control"), "public, max-age=3600");
+    await proxied.body?.cancel();
+    const root = await rootOf(editor);
+    const f = await find(editor, root, "hello.txt");
+    const dl = await editor.req("GET", `/api/file/download?${qs(f)}`, { redirect: "manual" });
+    assert.equal(dl.status, 302);
+    assert.equal(dl.headers.get("cache-control"), "no-store");
+    const view = await editor.get(`/api/file/view?${qs(f)}`);
+    assert.equal(view.headers.get("cache-control"), "private, no-store");
+    await view.body?.cancel();
   });
 
   it("创建者被禁用后其链接失效；管理员可一键吊销全部链接", async () => {
