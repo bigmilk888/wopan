@@ -21,11 +21,6 @@ export interface Env {
   MAX_UPLOAD_BYTES?: string;
   /** Default validity of file-bed links in days. Unset = 30. Explicit 0 = never expire. */
   BED_LINK_TTL_DAYS?: string;
-  /**
-   * Test-only. When "1", login rate limits use the X-Test-IP header.
-   * Never set this in production; it lets clients choose their source address.
-   */
-  TEST_IP_HEADER?: string;
 
   CONTROL: DurableObjectNamespace<ControlPlane>;
   ASSETS: Fetcher;

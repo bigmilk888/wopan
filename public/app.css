@@ -181,6 +181,7 @@ table.grid td .ops { justify-content: flex-start; flex-wrap: wrap; }
 .check-list { display: grid; gap: 6px; max-height: 260px; overflow: auto; padding: 4px; }
 .check-list label { display: flex; gap: 8px; align-items: center; font-size: 13px; }
 .status-pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+.status-pill + .status-pill { margin-left: 4px; }
 .status-pill.ok { background: #dff0e6; color: #2f7a52; }
 .status-pill.bad { background: #f6dfd9; color: var(--danger); }
 

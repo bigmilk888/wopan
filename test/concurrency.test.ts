@@ -17,9 +17,10 @@ before(async () => {
   await admin.login(ADMIN.username, ADMIN.password);
   clients.push(admin);
   for (let i = 0; i < 5; i++) {
-    await admin.post("/api/admin/users", { username: `user${i}`, password: PW, role: "editor" });
+    const created = await body(await admin.post("/api/admin/users", { username: `user${i}`, role: "editor" }));
     const c = new Client(h.base);
-    assert.equal((await c.login(`user${i}`, PW)).status, 200);
+    assert.equal((await c.login(`user${i}`, created.password)).status, 200);
+    assert.equal((await c.post("/api/me/password", { oldPassword: created.password, newPassword: PW })).status, 200);
     clients.push(c);
   }
 });

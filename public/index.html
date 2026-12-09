@@ -38,6 +38,24 @@
   </div>
 </div>
 
+<div id="passwordView" class="login-wrap" hidden>
+  <div class="card login-card">
+    <h2>设置新密码</h2>
+    <div class="muted">这是初始密码或管理员重置的密码。请设置至少 12 位的新密码，且不能与当前密码相同。</div>
+    <form id="passwordForm" autocomplete="off">
+      <label class="field" for="oldPass">当前密码</label>
+      <input id="oldPass" name="oldPassword" type="password" autocomplete="current-password" required maxlength="256">
+      <label class="field" for="newPass">新密码</label>
+      <input id="newPass" name="newPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="256">
+      <label class="field" for="newPass2">确认新密码</label>
+      <input id="newPass2" type="password" autocomplete="new-password" required minlength="12" maxlength="256">
+      <div id="passwordError" class="error-text" role="alert"></div>
+      <button class="primary" type="submit" id="passwordSubmit">保存并继续</button>
+      <button class="ghost" type="button" id="passwordLogout">退出登录</button>
+    </form>
+  </div>
+</div>
+
 <main id="appView" hidden>
   <div class="list-head">
     <div class="toolbar">

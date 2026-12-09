@@ -86,6 +86,13 @@ export async function authenticate(env: Env, request: Request): Promise<AuthCont
   if (!user || user.disabled || user.tokenVer !== ver) throw new HttpError(401, "登录状态已失效，请重新登录", "unauthenticated");
   if (await isSessionRevoked(env, sid)) throw new HttpError(401, "登录状态已失效，请重新登录", "unauthenticated");
   if (found.via === "cookie") assertSameOrigin(request);
+  if (user.mustChangePassword) {
+    const path = new URL(request.url).pathname;
+    const allowed =
+      (request.method === "GET" && path === "/api/me") ||
+      (request.method === "POST" && (path === "/api/me/password" || path === "/api/auth/logout" || path === "/api/me/logout-all"));
+    if (!allowed) throw new HttpError(403, "请先设置新密码后再继续使用", "must_change_password");
+  }
   return { user, via: found.via, sid, exp };
 }
 
@@ -105,6 +112,8 @@ export function publicUser(user: UserRecord) {
     rootId: user.rootId,
     rootName: user.rootName,
     disabled: user.disabled,
+    frozen: user.frozen,
+    mustChangePassword: user.mustChangePassword,
     createdAt: user.createdAt,
     lastLoginAt: user.lastLoginAt,
     permissions: ROLE_PERMISSIONS[user.role],

@@ -4,6 +4,9 @@
  * Runs against real workerd + Durable Objects (wrangler dev) and a mock wopan upstream.
  */
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { decodePayload, forgeCap, sign, tamper } from "./forge.ts";
 import { ADMIN, APP_SECRET, Client, body, qs, startHarness, type Harness } from "./harness.ts";
@@ -36,9 +39,13 @@ before(async () => {
   admin = new Client(h.base);
   assert.equal((await admin.login(ADMIN.username, ADMIN.password)).status, 200);
   for (const [name, role] of [["editor1", "editor"], ["viewer1", "viewer"], ["victim", "viewer"], ["team1", "viewer"]] as const) {
-    const r = await admin.post("/api/admin/users", { username: name, password: PW, role });
+    const r = await admin.post("/api/admin/users", { username: name, role });
     assert.equal(r.status, 201, `create ${name}`);
-    users[name] = (await body(r)).user;
+    const created = await body(r);
+    users[name] = created.user;
+    const tmp = new Client(h.base);
+    assert.equal((await tmp.login(name, created.password)).status, 200, name);
+    assert.equal((await tmp.post("/api/me/password", { oldPassword: created.password, newPassword: PW })).status, 200, name);
   }
   editor = new Client(h.base);
   viewer = new Client(h.base);
@@ -61,7 +68,9 @@ describe("认证与会话", () => {
       ["POST", "/api/file/direct"], ["POST", "/api/links"], ["POST", "/api/pack"], ["GET", "/api/pack/download?t=x"],
       ["POST", "/api/upload/init"], ["POST", "/api/upload/part?part=1"], ["PUT", "/api/upload?id=0&fid=0&cap=x&name=a"],
       ["POST", "/api/me/password"], ["POST", "/api/me/logout-all"], ["GET", "/api/admin/users"], ["POST", "/api/admin/users"],
-      ["PATCH", "/api/admin/users/0123456789abcdef"], ["DELETE", "/api/admin/users/0123456789abcdef"], ["GET", "/api/admin/acl"],
+      ["PATCH", "/api/admin/users/0123456789abcdef"], ["DELETE", "/api/admin/users/0123456789abcdef"],
+      ["POST", "/api/admin/users/0123456789abcdef/unfreeze"], ["POST", "/api/admin/users/0123456789abcdef/reset-password"],
+      ["GET", "/api/admin/acl"],
       ["PUT", "/api/admin/acl"], ["GET", "/api/admin/wopan"], ["POST", "/api/admin/wopan/sms"], ["POST", "/api/admin/wopan/login"],
       ["POST", "/api/admin/wopan/refresh"], ["GET", "/api/admin/audit"], ["POST", "/api/admin/links/revoke-all"],
     ];
@@ -79,17 +88,109 @@ describe("认证与会话", () => {
     assert.equal(a.code, "bad_credentials");
   });
 
-  it("同一来源连续 5 次密码错误后被锁定，其他 IP 用正确密码仍可登录", async () => {
-    const bad = new Client(h.base);
-    const ipA = { "X-Test-IP": "203.0.113.10" };
-    const ipB = { "X-Test-IP": "203.0.113.20" };
-    for (let i = 0; i < 5; i++) assert.equal((await bad.login("victim", `bad-${i}`, ipA)).status, 401);
-    const locked = await bad.login("victim", PW, ipA);
-    assert.equal(locked.status, 429);
-    assert.ok(Number(locked.headers.get("retry-after")) > 0);
-    const other = new Client(h.base);
-    assert.equal((await other.login("victim", PW, ipB)).status, 200, "其他 IP 不应被这次失败锁定");
-    assert.equal((await bad.login("victim", PW, ipA)).status, 429, "原 IP 仍然锁定");
+  it("同一账号连续 5 次密码错误后冻结，正确密码也被拒绝，解冻后恢复", async () => {
+    const c = new Client(h.base);
+    for (let i = 0; i < 5; i++) {
+      const r = await c.login("victim", `bad-${i}`);
+      assert.equal(r.status, 401);
+      assert.equal((await body(r)).code, "bad_credentials");
+    }
+    const wrongAfter = await c.login("victim", "still-wrong");
+    assert.equal(wrongAfter.status, 401, "冻结后错误密码仍与未知用户相同，避免枚举");
+    assert.equal((await body(wrongAfter)).code, "bad_credentials");
+    const frozen = await c.login("victim", PW);
+    const frozenBody = await body(frozen);
+    assert.equal(frozen.status, 403);
+    assert.equal(frozenBody.error, "账号已冻结，请联系管理员解冻");
+    assert.equal(frozenBody.code, "account_frozen");
+    const listed = (await body(await admin.get("/api/admin/users"))).users.find((u: any) => u.username === "victim");
+    assert.equal(listed.frozen, true);
+    assert.equal((await admin.post(`/api/admin/users/${users.victim.id}/unfreeze`, {})).status, 200);
+    assert.equal((await c.login("victim", PW)).status, 200, "解冻后正确密码可以登录");
+    for (let i = 0; i < 4; i++) assert.equal((await c.login("victim", `again-${i}`)).status, 401);
+    assert.equal((await c.login("victim", PW)).status, 200, "未满 5 次的成功登录会清零计数");
+  });
+
+  it("不存在的用户名不会被冻结，多次错误仍是同一条提示", async () => {
+    const c = new Client(h.base);
+    for (let i = 0; i < 6; i++) {
+      const r = await c.login("no-such-user-freeze", `bad-${i}`);
+      assert.equal(r.status, 401);
+      assert.equal((await body(r)).code, "bad_credentials");
+    }
+  });
+
+  it("新建账号的初始密码只返回一次，登录后必须修改才能访问其他接口", async () => {
+    const r = await admin.post("/api/admin/users", { username: "fresh1", role: "viewer" });
+    assert.equal(r.status, 201);
+    const { user, password } = await body(r);
+    assert.equal(user.mustChangePassword, true);
+    assert.equal(user.frozen, false);
+    assert.ok(password.length >= 16);
+    assert.match(password, /[A-Z]/);
+    assert.match(password, /[a-z]/);
+    assert.match(password, /[2-9]/);
+    assert.match(password, /[!@#$%^*_+=-]/);
+    const auditText = JSON.stringify(await body(await admin.get("/api/admin/audit?limit=30")));
+    assert.equal(auditText.includes(password), false);
+    const c = new Client(h.base);
+    assert.equal((await c.login("fresh1", password)).status, 200);
+    assert.equal((await body(await c.get("/api/me"))).user.mustChangePassword, true);
+    assert.equal((await c.post("/api/auth/logout", {})).status, 200);
+    await c.login("fresh1", password);
+    const blocked = await c.get("/api/account");
+    assert.equal(blocked.status, 403);
+    assert.equal((await body(blocked)).code, "must_change_password");
+    assert.equal((await c.post("/api/me/password", { oldPassword: password, newPassword: "short-pass" })).status, 400);
+    assert.equal((await c.post("/api/me/password", { oldPassword: password, newPassword: password })).status, 400);
+    assert.equal((await c.post("/api/me/password", { oldPassword: password, newPassword: "Fresh-User-Passw0rd" })).status, 200);
+    const me = await body(await c.get("/api/me"));
+    assert.equal(me.user.mustChangePassword, false);
+    assert.equal((await c.get(`/api/list?${qs(me.root)}`)).status, 200);
+  });
+
+  it("管理员重置密码会生成新初始密码并要求用户修改", async () => {
+    const resetRes = await admin.post(`/api/admin/users/${users.team1.id}/reset-password`, {});
+    assert.equal(resetRes.status, 200);
+    const { password } = await body(resetRes);
+    assert.ok(password.length >= 16);
+    const c = new Client(h.base);
+    assert.equal((await c.login("team1", PW)).status, 401);
+    assert.equal((await c.login("team1", password)).status, 200);
+    const blocked = await c.get("/api/account");
+    assert.equal(blocked.status, 403);
+    assert.equal((await body(blocked)).code, "must_change_password");
+    assert.equal((await c.post("/api/me/password", { oldPassword: password, newPassword: PW })).status, 200);
+    assert.equal((await c.get("/api/account")).status, 200);
+  });
+
+  it("修改 ADMIN_PASSWORD 会解冻引导管理员", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wopan-freeze-"));
+    const pw1 = "Admin-Passw0rd-One1";
+    const pw2 = "Admin-Passw0rd-Two2";
+    const h1 = await startHarness({ ADMIN_PASSWORD: pw1 }, { dir, keep: true });
+    try {
+      const c = new Client(h1.base);
+      for (let i = 0; i < 5; i++) assert.equal((await c.login("admin", `bad-${i}`)).status, 401);
+      const frozen = await c.login("admin", pw1);
+      const frozenBody = await body(frozen);
+      assert.equal(frozen.status, 403);
+      assert.equal(frozenBody.code, "account_frozen");
+    } finally {
+      await h1.stop();
+    }
+    const h2 = await startHarness({ ADMIN_PASSWORD: pw2 }, { dir, keep: true });
+    try {
+      const c = new Client(h2.base);
+      const okLogin = await c.login("admin", pw2);
+      assert.equal(okLogin.status, 200, await okLogin.clone().text());
+      const old = await new Client(h2.base).login("admin", pw1);
+      assert.equal(old.status, 401);
+      assert.equal((await body(old)).code, "bad_credentials");
+    } finally {
+      await h2.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("会话 Cookie 带 HttpOnly / SameSite=Strict，且登录响应不回传令牌", async () => {

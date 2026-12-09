@@ -21,13 +21,16 @@ export interface UserRecord {
   rootName: string;
   tokenVer: number;
   disabled: boolean;
+  /** Set after 5 consecutive bad passwords. Does not expire on its own. */
+  frozen: boolean;
+  /** Initial or reset password must be replaced before other APIs work. */
+  mustChangePassword: boolean;
   createdAt: number;
   lastLoginAt: number | null;
 }
 
 export interface NewUser {
   username: string;
-  password: string;
   role: Role;
   rootId?: string;
   rootName?: string;

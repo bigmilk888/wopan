@@ -44,16 +44,15 @@ export function registerAdminRoutes(router: Router): void {
     const a = await admin(ctx);
     const body = await readJson(ctx.request);
     const root = await parseRoot(a, body.root);
-    const user = unwrap(
+    const created = unwrap(
       await control(ctx.env).createUser({
         username: str(body, "username", 64),
-        password: str(body, "password", 256),
         role: parseRole(body.role),
         ...root,
       }),
     );
-    auditUser(a, "user_create", user.username, true, `role=${user.role} root=${user.rootId}`);
-    return json({ user: publicUser(user) }, 201);
+    auditUser(a, "user_create", created.user.username, true, `role=${created.user.role} root=${created.user.rootId}`);
+    return json({ user: publicUser(created.user), password: created.password }, 201);
   });
 
   router.on("PATCH", "/api/admin/users/:id", async (ctx) => {
@@ -91,6 +90,22 @@ export function registerAdminRoutes(router: Router): void {
     invalidateUser(user.id);
     auditUser(a, "user_revoke_sessions", user.username);
     return json({ ok: true });
+  });
+
+  router.on("POST", "/api/admin/users/:id/unfreeze", async (ctx) => {
+    const a = await admin(ctx);
+    const user = unwrap(await control(ctx.env).unfreezeUser(ctx.params.id));
+    invalidateUser(user.id);
+    auditUser(a, "user_unfreeze", user.username);
+    return json({ user: publicUser(user) });
+  });
+
+  router.on("POST", "/api/admin/users/:id/reset-password", async (ctx) => {
+    const a = await admin(ctx);
+    const reset = unwrap(await control(ctx.env).resetPassword(ctx.params.id));
+    invalidateUser(reset.user.id);
+    auditUser(a, "user_reset_password", reset.user.username);
+    return json({ user: publicUser(reset.user), password: reset.password });
   });
 
   // ---- folder rules
