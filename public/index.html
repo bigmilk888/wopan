@@ -132,23 +132,21 @@
           </div>
         </article>
 
-        <article class="stat-card fast-card" id="trafficCard">
-          <div class="fast-glow" aria-hidden="true"></div>
+        <article class="stat-card" id="trafficCard">
           <div class="stat-head">
             <span class="stat-icon bolt-icon"><i data-icon="bolt"></i></span>
             <span class="stat-title">高速通道当月余量</span>
             <span class="chip" id="trafficChip"></span>
-            <button class="icon-btn small fast-help" id="trafficHelp" type="button" title="什么是高速流量" aria-label="什么是高速流量"><i data-icon="info"></i></button>
+            <button class="icon-btn small" id="trafficHelp" type="button" title="什么是高速流量" aria-label="什么是高速流量"><i data-icon="info"></i></button>
           </div>
-          <div class="fast-body">
-            <div class="big"><span id="trafficLeft">—</span><small id="trafficQuota"></small></div>
-            <div class="fast-meter"><div class="fast-meter-fill" id="trafficBar"></div></div>
-            <div class="fast-meta">
-              <span id="trafficUsed"></span>
-              <span id="trafficReset"></span>
+          <div class="storage-body">
+            <div class="ring" id="trafficRing"></div>
+            <div class="storage-nums">
+              <div class="big"><span id="trafficLeft">—</span><small id="trafficQuota"></small></div>
+              <div class="muted" id="trafficUsed"></div>
+              <div class="seg-bar"><span class="fast-fill" id="trafficBar"></span></div>
+              <div class="fast-tip" id="trafficTip"><i data-icon="check"></i><span id="trafficNote">用完后仍可上传，只是速度变慢</span></div>
             </div>
-            <p class="fast-note" id="trafficNote"></p>
-            <p class="fast-tip"><i data-icon="check"></i>用完后仍可正常上传，只是速度变慢；下载、预览、分享不消耗高速流量。</p>
           </div>
         </article>
       </div>

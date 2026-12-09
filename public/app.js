@@ -521,7 +521,10 @@
   const storageRing = makeRing({ size: 112, stroke: 10 });
   const ringLabel = h('div', { class: 'ring-label' });
   $('storageRing').append(storageRing.el, ringLabel);
-  const pctText = (p) => (p > 0 && p < 1 ? '<1' : p >= 99.95 && p < 100 ? '99.9' : p < 10 ? p.toFixed(1) : p.toFixed(0));
+  const trafficRing = makeRing({ size: 112, stroke: 10 });
+  const trafficLabel = h('div', { class: 'ring-label' });
+  $('trafficRing').append(trafficRing.el, trafficLabel);
+  const pctText = (p) => (p > 0 && p < 1 ? '<1' : p >= 99.5 && p < 100 ? (Math.floor(p * 10) / 10).toFixed(1) : p < 10 ? p.toFixed(1) : p.toFixed(0));
 
   function renderStorage() {
     const d = stats.account;
@@ -565,8 +568,8 @@
     if (!t.available) return { key: 'down', chip: '连接中断', cls: 'bad', note: '高速通道暂时连不上，上传自动改走标准通道，可以照常上传，只是速度变慢。' };
     if (t.exceeded || (t.quotaBytes && t.remainingBytes <= 0)) return { key: 'empty', chip: '已用完', cls: 'bad', note: `本月高速流量已用完。上传仍可正常使用，只是速度变慢；${resetText(t)}恢复高速。` };
     if (Date.now() < relay.downUntil) return { key: 'paused', chip: '暂停中', cls: 'warn', note: `${relay.reason || '高速通道暂停'}，本机暂时只走标准通道（速度变慢），稍后自动恢复。` };
-    if (t.quotaBytes && t.remainingBytes < t.quotaBytes * 0.1) return { key: 'low', chip: '即将用完', cls: 'warn', note: `高速流量快用完了；${resetText(t)}重置。` };
-    return { key: 'ok', chip: '可用', cls: 'ok', note: '上传时自动启用高速通道，与标准通道并行传输。' };
+    if (t.quotaBytes && t.remainingBytes < t.quotaBytes * 0.1) return { key: 'low', chip: '即将用完', cls: 'warn', note: '快用完了，用完后仍可上传，只是速度变慢' };
+    return { key: 'ok', chip: '可用', cls: 'ok', note: '用完后仍可上传，只是速度变慢' };
   }
   function resetText(t) {
     const d = t && t.resetsAt ? new Date(t.resetsAt) : null;
@@ -593,14 +596,17 @@
     const chip = $('trafficChip');
     chip.textContent = st.chip || '';
     chip.className = `chip ${st.cls || ''}`;
-    $('trafficNote').textContent = st.note || '';
+    $('trafficNote').textContent = st.note || '用完后仍可上传，只是速度变慢';
+    $('trafficTip').className = `fast-tip ${st.cls === 'ok' ? '' : st.cls || ''}`;
+    $('trafficTip').querySelector('i[data-icon]').replaceChildren(iconSvg(st.cls === 'ok' || !st.cls ? 'check' : 'info'));
     $('sideTraffic').hidden = !t || !t.configured;
     if (!t || !t.configured || !t.available) {
       $('trafficLeft').textContent = st.key === 'loading' ? '—' : st.key === 'off' ? '未启用' : '—';
       $('trafficQuota').textContent = '';
       $('trafficBar').style.width = '0%';
-      $('trafficUsed').textContent = '';
-      $('trafficReset').textContent = '';
+      $('trafficUsed').textContent = st.key === 'loading' ? '加载中…' : '上传全部走标准通道';
+      trafficRing.set(0);
+      trafficLabel.replaceChildren(h('div', null, '—', h('small', { text: '剩余' })));
       $('sideTrafficText').textContent = st.chip || '—';
       $('sideTrafficFoot').textContent = '';
       $('sideTrafficBar').style.width = '0%';
@@ -611,9 +617,14 @@
     const pct = unlimited ? 100 : Math.max(0, Math.min(100, (left / t.quotaBytes) * 100));
     $('trafficLeft').textContent = unlimited ? '不限量' : formatSize(left);
     $('trafficQuota').textContent = unlimited ? '' : `/ ${formatSize(t.quotaBytes)}`;
-    $('trafficBar').style.width = `${pct.toFixed(2)}%`;
-    $('trafficUsed').textContent = `本月已用 ${formatSize(t.usedBytes)}（进出双向）`;
-    $('trafficReset').textContent = `${resetText(t)}重置`;
+    const fill = $('trafficBar');
+    fill.style.width = `${pct.toFixed(2)}%`;
+    fill.classList.toggle('warn', !unlimited && pct < 10 && pct > 0);
+    fill.classList.toggle('bad', !unlimited && pct <= 0);
+    trafficRing.set(pct / 100);
+    trafficLabel.replaceChildren(h('div', null, unlimited ? '∞' : `${pctText(pct)}%`, h('small', { text: '剩余' })));
+    $('trafficUsed').textContent = `已用 ${formatSize(t.usedBytes)} · ${resetText(t)}重置`;
+    $('trafficUsed').title = '按服务器进出双向流量统计';
     $('sideTrafficText').textContent = unlimited ? '不限量' : formatSize(left);
     $('sideTrafficFoot').textContent = unlimited ? `本月已用 ${formatSize(t.usedBytes)}` : `剩余 · 共 ${formatSize(t.quotaBytes)}`;
     const bar = $('sideTrafficBar');
