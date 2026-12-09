@@ -536,9 +536,11 @@
     ringLabel.replaceChildren(h('div', null, `${pctText(pct)}%`, h('small', { text: '已使用' })));
     $('storageUsed').textContent = formatSize(d.usedSize);
     $('storageTotal').textContent = `/ ${formatSize(d.totalSize)}`;
-    $('storageFree').textContent = `剩余 ${formatSize(Math.max(0, d.totalSize - d.usedSize))}${d.vipLevel && d.vipLevel !== '0' ? ` · ${d.vipLevel}` : ''}`;
+    $('storageFree').textContent = `剩余 ${formatSize(Math.max(0, d.totalSize - d.usedSize))}${d.vipLevel && d.vipLevel !== '0' ? ` · 会员等级 ${d.vipLevel}` : ''}`;
     const parts = [['video', '视频', d.videoSize], ['image', '图片', d.imageSize], ['audio', '音频', d.audioSize], ['other', '其他', d.otherSize]];
     const known = parts.reduce((s, p) => s + (p[2] || 0), 0);
+    // 沃盘的分类大小以 KB 为单位（总用量是字节）：哪种换算更接近总用量就按哪种
+    if (known && Math.abs(known * 1024 - d.usedSize) < Math.abs(known - d.usedSize)) for (const p of parts) p[2] = (p[2] || 0) * 1024;
     if (!known && d.usedSize) parts[3][2] = d.usedSize;
     const base = d.totalSize || 1;
     $('storageSeg').replaceChildren(...parts.filter((p) => p[2] > 0).map(([k, , v]) => {
