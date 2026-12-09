@@ -351,6 +351,30 @@ export function createRelay(cfg) {
     });
   }
 
+  // 测「客户端 → 中转」这一段的上传速度：读取并丢弃请求体（≤ 8 MiB），不转发、不占上传名额。
+  let speedtests = 0;
+  function speedtest(req, res) {
+    const declared = Number(req.headers["content-length"]);
+    if (!Number.isFinite(declared) || declared <= 0 || declared > 8 * 1024 * 1024) {
+      throw Object.assign(new Error("测速数据需为 1 字节到 8 MiB，并带 Content-Length"), { status: 400, code: "bad_request" });
+    }
+    if (speedtests >= 8) throw Object.assign(new Error("测速并发过多"), { status: 503, code: "relay_busy" });
+    speedtests++;
+    const t0 = process.hrtime.bigint();
+    let bytes = 0;
+    return new Promise((resolve) => {
+      const done = () => { speedtests--; resolve(); };
+      req.on("data", (c) => { bytes += c.length; });
+      req.on("end", () => {
+        const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+        send(res, 200, { ok: true, bytes, serverMs: Math.round(ms) });
+        done();
+      });
+      req.on("error", done);
+      req.on("aborted", done);
+    });
+  }
+
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://relay.local");
     const allowed = cors(req, res);
@@ -369,6 +393,7 @@ export function createRelay(cfg) {
         return send(res, 200, { ok: true, active: slots.active, queued: slots.queue.length, rateMbps: cfg.rateBytes / 125000, parts: stats.ok, failed: stats.failed, busy: stats.busy, bytes: stats.bytes });
       }
       if (req.method === "POST" && url.pathname === "/part") return await handlePart(req, res, url);
+      if (req.method === "POST" && url.pathname === "/speedtest") return await speedtest(req, res);
       throw Object.assign(new Error("not found"), { status: 404, code: "not_found" });
     } catch (error) {
       if (error.status === 499) return res.destroy();
