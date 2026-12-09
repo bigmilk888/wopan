@@ -316,9 +316,12 @@ function normalizeItem(raw: JsonObject): WopanItem | null {
   if (id === undefined || id === null || id === "") return null;
   const type = Number(raw.type) === 0 ? 0 : 1;
   const time = raw.createTime ?? raw.updateTime ?? raw.uploadTime ?? raw.modifyTime ?? "";
+  // Keep "" as "". `fid ?? id` must not run for an empty string: the cap is signed over that
+  // exact value, and directories from 沃盘 commonly have no file id.
+  const fid = raw.fid === undefined || raw.fid === null ? String(id) : String(raw.fid);
   return {
     id: String(id),
-    fid: String(raw.fid ?? id),
+    fid,
     name: typeof raw.name === "string" ? raw.name : String(id),
     type,
     size: Number(raw.size ?? 0) || 0,
