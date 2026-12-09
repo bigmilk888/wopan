@@ -64,6 +64,8 @@ new_sqlite_classes = ["ControlPlane"]
     WOPAN_REFRESH_TOKEN: mock.state.refreshToken,
     // Keep tests fast; production default is 100k.
     PBKDF2_ITERATIONS: "10000",
+    // Lets tests distinguish login sources. Production wrangler.toml does not set this.
+    TEST_IP_HEADER: "1",
     ...extraVars,
   };
   writeFileSync(join(dir, ".dev.vars"), Object.entries(vars).map(([k, v]) => `${k}=${v}`).join("\n"));
@@ -143,8 +145,8 @@ export class Client {
     return this.req("POST", path, { json: json ?? {}, ...opts });
   }
 
-  async login(username: string, password: string): Promise<Response> {
-    return this.post("/api/auth/login", { username, password });
+  async login(username: string, password: string, headers?: Record<string, string>): Promise<Response> {
+    return this.post("/api/auth/login", { username, password }, { headers });
   }
 }
 
@@ -157,6 +159,8 @@ export async function body(res: Response): Promise<any> {
   }
 }
 
-export function qs(ref: { id: string; fid: string; cap: string }, extra: Record<string, string> = {}): string {
-  return new URLSearchParams({ id: ref.id, fid: ref.fid, cap: ref.cap, ...extra }).toString();
+export function qs(ref: { id: string; fid: string; cap: string; parent?: string }, extra: Record<string, string> = {}): string {
+  const params: Record<string, string> = { id: ref.id, fid: ref.fid, cap: ref.cap, ...extra };
+  if (ref.parent !== undefined) params.parent = ref.parent;
+  return new URLSearchParams(params).toString();
 }

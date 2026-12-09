@@ -32,17 +32,17 @@
 | 管理员 `admin` | 全部权限 + 用户管理、文件夹权限、云盘登录、审计日志、吊销外链 |
 
 - **根目录限定**：每个用户可被限定在某个文件夹子树内，看不到也访问不了子树之外的内容。
-- **受限文件夹**：管理员可把文件夹设为仅管理员和指定用户可见。其他人在列表中看不到它，也无法通过任何接口访问其中内容。
+- **受限文件夹**：管理员可把文件夹设为仅管理员和指定用户可见。其他人在列表中看不到它，也无法通过任何接口访问其中内容。有权限进入的用户也不能把受限内容复制或移动到限制范围之外（复制会得到新的 id，规则不会跟着走）。把内容移入更严格的受限目录会作废已发出的访问凭证。
 
 ## 安全设计
 
-- **会话**：HttpOnly + SameSite=Strict Cookie（HTTPS 下加 Secure），HMAC 签名，默认 12 小时。改密码、禁用账号、改根目录、“退出所有设备”都会让旧会话失效。
+- **会话**：HttpOnly + SameSite=Strict Cookie（HTTPS 下加 Secure），HMAC 签名，默认 12 小时。退出登录会在服务端吊销当前这张会话，其他设备不受影响。改密码、禁用账号、改根目录、“退出所有设备”都会让该用户的全部旧会话失效。
 - **CSRF**：Cookie 会话的写操作必须带 `X-Wopan-Request: 1` 头，并校验 Origin 和 Sec-Fetch-Site。登录接口也做同样校验。不响应 CORS。
-- **防越权（IDOR）**：服务端返回的每个 id 都附带 cap = HMAC(用户, 根目录, ACL 版本, id, fid, 类型, 过期时间)，所有操作都必须回传有效的 cap。猜测或复用别人的 id 无效；修改文件夹权限后，所有旧 cap 立即作废。
-- **密码**：PBKDF2-SHA256（默认 10 万次）。同一账号连续 5 次失败锁定 15 分钟，单个 IP 30 次失败锁定。登录失败时统一提示，防止用户名枚举。
+- **防越权（IDOR）**：服务端返回的每个 id 都附带 cap = HMAC(用户, 根目录, ACL 版本, id, fid, 类型, 父目录, 过期时间)，所有操作都必须回传有效的 cap。猜测或复用别人的 id 无效。修改文件夹权限，或把内容移入更严格的受限目录后，所有旧 cap 立即作废。使用 cap 时还会按当前目录层级复查受限规则。
+- **密码**：PBKDF2-SHA256（默认 10 万次）。同一用户名在同一来源 IP 上连续 5 次失败锁定 15 分钟，单个 IP 合计 30 次失败锁定。其他 IP 上的正确密码不受这次锁定影响，因此猜错密码不能把账号无限锁死。登录失败时统一提示，防止用户名枚举。
 - **上传**：初始化时由服务端签发上传会话（绑定用户、目标目录、文件名、大小），分片大小严格校验，客户端无法篡改目标目录。
 - **预览**：只对白名单类型内联展示；HTML/SVG/脚本一律按纯文本输出，并附加 `CSP: sandbox` 和 `nosniff`；不透传上游的 Set-Cookie 等响应头。
-- **文件床链接**：HMAC 签名，可设有效期。创建者被禁用、删除或失去分享权限时自动失效；管理员可一键吊销全部链接。旧版 md5 链接已停用。
+- **文件床链接**：HMAC 签名。未指定有效期时默认 30 天（`BED_LINK_TTL_DAYS`，设为 `0` 表示永不过期）；创建时也可以传 `ttlDays`。创建者被禁用、删除或失去分享权限时自动失效；管理员可一键吊销全部链接。旧版 md5 链接已停用。
 - **云盘令牌**：只保存在 Durable Object 中，从不返回给浏览器。过期时多个请求并发也只会刷新一次。沃盘每次刷新都会轮换 refresh token，并发刷新会互相作废，单飞刷新避免了这个问题。
 - **SSRF**：分享短链解析只会访问 `https://pan.wo.cn/s/...`。
 - **输入**：JSON 请求体上限 64KB，id 和文件名格式严格校验，上游错误不原样回显。
@@ -69,10 +69,10 @@ npm run dev:mock   # 终端 2：Worker 指向 mock，http://127.0.0.1:8790
 
 ```bash
 npm run typecheck
-npm test          # 启动真实 workerd + Durable Object + mock 上游，运行 40 项安全/并发测试
+npm test          # 启动真实 workerd + Durable Object + mock 上游，运行安全/并发测试
 ```
 
-测试覆盖：未登录访问全部接口、用户名枚举、暴力破解锁定、会话篡改/伪造/过期、会话吊销、CSRF/CORS、角色权限、cap 伪造/跨用户复用/篡改 id 和 fid、受限文件夹与根目录限定、ACL 变更后凭证失效、上传会话篡改/跨用户/分片大小、文件名注入、HTML/SVG 预览 XSS、上游响应头泄露、Range 透传、外链签名/过期/吊销、SSRF、请求体限制、令牌不外泄、手机号打码、审计日志，以及多人并发下令牌只刷新一次、并发上传数据完整、并发下载。
+测试覆盖：未登录访问全部接口、用户名枚举、按来源 IP 的暴力破解锁定、会话篡改/伪造/过期、退出登录吊销当前会话、退出所有设备、CSRF/CORS、角色权限、cap 伪造/跨用户复用/篡改 id 和 fid、受限文件夹与根目录限定、复制/移动不能把受限内容带出、移入受限目录后旧凭证失效、ACL 变更后凭证失效、上传会话篡改/跨用户/分片大小、文件名注入、HTML/SVG 预览 XSS、上游响应头泄露、Range 透传、外链签名/默认 30 天有效期/过期/吊销、SSRF、请求体限制、令牌不外泄、手机号打码、审计日志，以及多人并发下令牌只刷新一次、并发上传数据完整、并发下载。
 
 ## 部署到 Cloudflare
 
@@ -84,7 +84,7 @@ npx wrangler secret put ADMIN_PASSWORD    # >= 12 位
 npm run deploy                            # 先 typecheck + 测试，再 wrangler deploy（会自动创建 Durable Object）
 ```
 
-可选变量见 `wrangler.toml`：`WOPAN_SPACE_TYPE`、`WOPAN_FAMILY_ID`、`SESSION_TTL_HOURS`、`BED_LINK_TTL_DAYS`、`MAX_UPLOAD_BYTES`、`PBKDF2_ITERATIONS`。
+可选变量见 `wrangler.toml`：`WOPAN_SPACE_TYPE`、`WOPAN_FAMILY_ID`、`SESSION_TTL_HOURS`、`BED_LINK_TTL_DAYS`（文件床链接默认天数，`30`；`0` 为永不过期）、`MAX_UPLOAD_BYTES`、`PBKDF2_ITERATIONS`。
 
 - **忘记管理员密码**：修改 `ADMIN_PASSWORD` secret 后重新部署，管理员账号的密码会被重置，并强制退出所有会话。
 - **轮换 `APP_SECRET`**：所有会话、cap、上传会话、文件床链接都会立即失效。
@@ -94,16 +94,16 @@ npm run deploy                            # 先 typecheck + 测试，再 wrangle
 - `APP_TOKEN` / `SIGN_PARAM` 已移除，改为账号体系：用 `ADMIN_PASSWORD` 登录后在“管理 → 用户”中创建账号。
 - 旧版 `/api/bed?fid=&sign=` 文件床链接返回 410，需要重新生成（新格式为 `/b/<签名令牌>`）。
 - 不再使用 `TOKEN_KV`，云盘令牌改存在 Durable Object 中。部署后请重新短信登录一次，或者设置 `WOPAN_*` secret。
-- API 改为基于 cap：先 `GET /api/me` 拿到根目录的 cap，再 `GET /api/list?id=&fid=&cap=` 逐级获取子项及其 cap。
+- API 改为基于 cap：先 `GET /api/me` 拿到根目录的 cap，再 `GET /api/list?id=&fid=&parent=&cap=` 逐级获取子项及其 cap。升级后旧的 cap（没有 `parent`）会失效，刷新页面即可。
 
 ## API 概览
 
-除 `/api/auth/login` 和 `/b/<token>` 外均需登录。Cookie 会话的写操作必须带 `X-Wopan-Request: 1`。脚本可以在登录时传 `{"bearer": true}` 获取 Bearer 令牌。item 引用格式为 `{ id, fid, type, cap }`。
+除 `/api/auth/login` 和 `/b/<token>` 外均需登录。Cookie 会话的写操作必须带 `X-Wopan-Request: 1`。脚本可以在登录时传 `{"bearer": true}` 获取 Bearer 令牌。item 引用格式为 `{ id, fid, type, parent, cap }`，`parent` 是列出该项时的父目录 id。
 
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
 | POST | `/api/auth/login` | — | `{ username, password, bearer? }` |
-| POST | `/api/auth/logout` | 登录 | 退出 |
+| POST | `/api/auth/logout` | 登录 | 退出当前会话（服务端吊销，其他设备保留） |
 | GET | `/api/me` | 登录 | 当前用户 + 根目录 cap |
 | POST | `/api/me/password` · `/api/me/logout-all` | 登录 | 修改密码 · 退出所有设备 |
 | GET | `/api/list?id&fid&cap&page&pageSize` | read | 列目录（子项带 cap） |
@@ -122,5 +122,6 @@ npm run deploy                            # 先 typecheck + 测试，再 wrangle
 
 - Worker 实例内对用户状态缓存最多 30 秒、对 ACL 最多 15 秒。在发起修改的实例上立即生效，其他实例最多延迟这么久。
 - 沃盘返回的下载直链本身是无鉴权的临时链接，拿到直链的人在其有效期内都能下载。沃盘“分享链接”是公开分享。
+- 复制或移动是否跨越受限目录，取决于本服务在列目录时记下的父子关系。部署后请从根目录打开每个受限文件夹一次；在层级尚未被记录时，复制文件夹会被拒绝。在联通云盘官方客户端里直接移动文件不会经过本服务，对应的 cap 不会因此失效。
 - 免费计划的 Worker 单次请求 CPU 上限为 10ms。密码哈希在 Durable Object 中进行；如果登录时遇到 CPU 超限，可以调低 `PBKDF2_ITERATIONS`（最低 1 万）。
 - 单个分片 8MB，受 Workers 请求体上限（免费/专业计划 100MB）约束，与文件总大小无关。

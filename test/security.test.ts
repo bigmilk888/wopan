@@ -29,7 +29,7 @@ async function find(c: Client, dir: any, name: string) {
   assert.ok(it, `${name} should be visible`);
   return it;
 }
-const ref = (it: any) => ({ id: it.id, fid: it.fid, type: it.type, cap: it.cap });
+const ref = (it: any) => ({ id: it.id, fid: it.fid, type: it.type, parent: it.parent, cap: it.cap });
 
 before(async () => {
   h = await startHarness();
@@ -79,12 +79,17 @@ describe("认证与会话", () => {
     assert.equal(a.code, "bad_credentials");
   });
 
-  it("同一账号连续 5 次密码错误后被锁定，正确密码也返回 429", async () => {
-    const c = new Client(h.base);
-    for (let i = 0; i < 5; i++) assert.equal((await c.login("victim", `bad-${i}`)).status, 401);
-    const r = await c.login("victim", PW);
-    assert.equal(r.status, 429);
-    assert.ok(Number(r.headers.get("retry-after")) > 0);
+  it("同一来源连续 5 次密码错误后被锁定，其他 IP 用正确密码仍可登录", async () => {
+    const bad = new Client(h.base);
+    const ipA = { "X-Test-IP": "203.0.113.10" };
+    const ipB = { "X-Test-IP": "203.0.113.20" };
+    for (let i = 0; i < 5; i++) assert.equal((await bad.login("victim", `bad-${i}`, ipA)).status, 401);
+    const locked = await bad.login("victim", PW, ipA);
+    assert.equal(locked.status, 429);
+    assert.ok(Number(locked.headers.get("retry-after")) > 0);
+    const other = new Client(h.base);
+    assert.equal((await other.login("victim", PW, ipB)).status, 200, "其他 IP 不应被这次失败锁定");
+    assert.equal((await bad.login("victim", PW, ipA)).status, 429, "原 IP 仍然锁定");
   });
 
   it("会话 Cookie 带 HttpOnly / SameSite=Strict，且登录响应不回传令牌", async () => {
@@ -123,6 +128,19 @@ describe("认证与会话", () => {
     assert.equal((await api.get("/api/me")).status, 200);
     // Bearer requests are not CSRF-able, so no custom header is required.
     assert.equal((await api.post("/api/mkdir", {}, { csrf: false })).status, 400);
+  });
+
+  it("退出登录会吊销当前会话，其他设备的会话仍然有效", async () => {
+    const a = new Client(h.base);
+    const b = new Client(h.base);
+    assert.equal((await a.login("editor1", PW)).status, 200);
+    assert.equal((await b.login("editor1", PW)).status, 200);
+    const stolen = a.cookie;
+    assert.equal((await a.post("/api/auth/logout")).status, 200);
+    a.cookie = stolen;
+    assert.equal((await a.get("/api/me")).status, 401, "已退出的令牌");
+    assert.equal((await b.get("/api/me")).status, 200, "另一台设备");
+    assert.equal((await a.post("/api/auth/logout")).status, 200, "无效令牌退出仍然成功");
   });
 
   it("退出所有设备、修改密码、禁用账号后旧会话立即失效", async () => {
@@ -418,8 +436,13 @@ describe("文件床签名链接", () => {
     const f = await find(editor, root, "hello.txt");
     const r = await editor.post("/api/links", { items: [{ ...ref(f), name: f.name }] });
     assert.equal(r.status, 200);
-    link = (await body(r)).links[0].url;
+    const created = await body(r);
+    link = created.links[0].url;
     const token = link.split("/b/")[1];
+    const ttl = decodePayload(token).exp - Math.floor(Date.now() / 1000);
+    assert.ok(ttl > 29 * 86400 && ttl < 31 * 86400, `默认有效期应约为 30 天，实际 ${ttl}s`);
+    const forever = await body(await editor.post("/api/links", { items: [{ ...ref(f), name: f.name }], ttlDays: 0 }));
+    assert.equal(forever.links[0].expiresAt, null, "显式 ttlDays=0 仍可永不过期");
     assert.equal((await fetch(link, { redirect: "manual" })).status, 302);
     const proxied = await fetch(`${link}?mode=proxy`);
     assert.equal(proxied.status, 200);
@@ -483,5 +506,65 @@ describe("SSRF / 输入限制 / 信息泄露", () => {
     for (const a of ["login:false", "login:true", "upload:true", "acl_set:true", "user_create:true", "links_revoke_all:true"]) {
       assert.ok(actions.has(a), a);
     }
+  });
+});
+
+describe("受限目录不能经由复制或移动带出", () => {
+  async function deny(path: string, json: unknown) {
+    const r = await editor.post(path, json);
+    const data = await body(r);
+    assert.equal(r.status, 403, `${path} → ${r.status} ${JSON.stringify(data)}`);
+    assert.equal(data.code, "restricted");
+  }
+
+  it("授权编辑者也不能把受限文件夹、其中的文件或包含它的目录复制/移动到限制之外", async () => {
+    const adminRoot = await rootOf(admin);
+    const secret = await find(admin, adminRoot, "财务机密");
+    const set = await admin.req("PUT", "/api/admin/acl", { json: { folder: ref(secret), name: secret.name, allowed: [users.editor1.id] } });
+    assert.equal(set.status, 200);
+
+    const eRoot = await rootOf(editor);
+    const secret2 = await find(editor, eRoot, "财务机密");
+    const pub = await find(editor, eRoot, "公开资料");
+    const hello = await find(editor, eRoot, "hello.txt");
+    const inside = await list(editor, secret2);
+    const salary = inside.data.items.find((i: any) => i.name === "salary.xlsx");
+    const sub = inside.data.items.find((i: any) => i.name === "子目录");
+    assert.ok(salary && sub);
+    const deep = await find(editor, sub, "deep.txt");
+
+    await deny("/api/copy", { items: [ref(secret2)], target: ref(eRoot) });
+    await deny("/api/copy", { items: [ref(salary)], target: ref(eRoot) });
+    await deny("/api/copy", { items: [ref(deep)], target: ref(pub) });
+    await deny("/api/move", { items: [ref(salary)], target: ref(eRoot) });
+    await deny("/api/copy", { items: [ref(sub)], target: ref(pub) });
+    // Still inside the same restriction.
+    assert.equal((await editor.post("/api/copy", { items: [ref(salary)], target: ref(sub) })).status, 200);
+    // Unrestricted files can still be copied.
+    assert.equal((await editor.post("/api/copy", { items: [ref(hello)], target: ref(pub) })).status, 200);
+
+    const freshRoot = await rootOf(admin);
+    const freshSecret = await find(admin, freshRoot, "财务机密");
+    const freshPub = await find(admin, freshRoot, "公开资料");
+    assert.equal((await admin.post("/api/move", { items: [ref(freshSecret)], target: ref(freshPub) })).status, 200);
+    const eRoot2 = await rootOf(editor);
+    const pubWithSecret = await find(editor, eRoot2, "公开资料");
+    await deny("/api/copy", { items: [ref(pubWithSecret)], target: ref(eRoot2) });
+  });
+
+  it("文件被移入受限目录后，移动前签发的 cap 不能再读取它", async () => {
+    const vRoot = await rootOf(viewer);
+    const hello = await find(viewer, vRoot, "hello.txt");
+    const adminRoot = await rootOf(admin);
+    const pub = await find(admin, adminRoot, "公开资料");
+    const secret = await find(admin, pub, "财务机密");
+    const helloAdmin = await find(admin, adminRoot, "hello.txt");
+    const moved = await admin.post("/api/move", { items: [ref(helloAdmin)], target: ref(secret) });
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const stale = await viewer.get(`/api/file/view?${qs(hello, { name: hello.name })}`);
+    assert.equal(stale.status, 403);
+    assert.equal((await body(stale)).code, "bad_cap");
+    const again = await list(viewer, await rootOf(viewer));
+    assert.ok(!again.data.items.some((i: any) => i.id === hello.id));
   });
 });

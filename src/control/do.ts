@@ -75,6 +75,14 @@ export class ControlPlane extends DurableObject<Env> {
           uid TEXT, username TEXT, action TEXT NOT NULL, target TEXT, ip TEXT, ok INTEGER NOT NULL, detail TEXT
         );
         CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
+        CREATE TABLE IF NOT EXISTS revoked_session (
+          sid TEXT PRIMARY KEY,
+          exp INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS folder_parent (
+          folder_id TEXT PRIMARY KEY,
+          parent_id TEXT NOT NULL
+        );
       `);
     });
   }
@@ -193,8 +201,12 @@ export class ControlPlane extends DurableObject<Env> {
     const boot = await this.ensureBootstrap();
     if (!boot.ok) return boot;
     const username = String(usernameRaw || "").trim().slice(0, 64);
-    const userKey = `login:u:${username.toLowerCase()}`;
-    const ipKey = `login:ip:${ip}`;
+    // Key the hard lock by username+IP. A remote attacker must not be able to freeze the
+    // account for the real user, who signs in from a different address. One source is still
+    // capped at LOGIN_USER_LIMIT, and one IP is capped across usernames by LOGIN_IP_LIMIT.
+    const source = String(ip || "unknown").slice(0, 64);
+    const userKey = `login:ui:${username.toLowerCase()}:${source}`;
+    const ipKey = `login:ip:${source}`;
     const locked = Math.max(this.rateCheck(userKey, LOGIN_USER_LIMIT), this.rateCheck(ipKey, LOGIN_IP_LIMIT));
     if (locked > 0) {
       this.writeAudit({ uid: null, username, action: "login", target: username, ip, ok: false, detail: "rate_limited" });
@@ -318,6 +330,28 @@ export class ControlPlane extends DurableObject<Env> {
     return result;
   }
 
+  /** Revokes a single session id until its token expiry. Other devices stay signed in. */
+  async revokeSession(sid: string, exp: number): Promise<void> {
+    const id = String(sid || "");
+    const until = Math.floor(Number(exp));
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(id) || !Number.isFinite(until)) return;
+    const now = Math.floor(Date.now() / 1000);
+    if (until < now) return;
+    this.sql.exec(
+      "INSERT INTO revoked_session (sid, exp) VALUES (?, ?) ON CONFLICT(sid) DO UPDATE SET exp = excluded.exp",
+      id, until,
+    );
+    if (Math.random() < 0.05) this.sql.exec("DELETE FROM revoked_session WHERE exp < ?", now);
+  }
+
+  async isSessionRevoked(sid: string): Promise<boolean> {
+    const id = String(sid || "");
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) return false;
+    const row = this.sql.exec("SELECT exp FROM revoked_session WHERE sid = ?", id).toArray()[0];
+    if (!row) return false;
+    return Number(row.exp) >= Math.floor(Date.now() / 1000);
+  }
+
   /** Invalidates every session of the user. */
   async revokeSessions(id: string): Promise<Result<UserRecord>> {
     const row = this.userRow("id", String(id));
@@ -349,6 +383,67 @@ export class ControlPlane extends DurableObject<Env> {
     }
     this.bumpCounter("acl_version");
     return this.getAcl();
+  }
+
+  /** Invalidates every outstanding cap. Used when an item moves into a stricter folder rule. */
+  async bumpAclVersion(): Promise<AclSnapshot> {
+    this.bumpCounter("acl_version");
+    return this.getAcl();
+  }
+
+  // ---------------------------------------------------------------- folder parent index
+  // Built from listings this service has seen. Copy/move uses it to tell whether an item
+  // sits inside a restricted folder. Unknown chains fail closed for those operations.
+
+  private validFolderId(id: string): boolean {
+    return /^[A-Za-z0-9_.-]{1,128}$/.test(id);
+  }
+
+  private writeFolderParents(pairs: { id: string; parentId: string }[], overwrite: boolean): void {
+    const sql = overwrite
+      ? "INSERT INTO folder_parent (folder_id, parent_id) VALUES (?, ?) ON CONFLICT(folder_id) DO UPDATE SET parent_id = excluded.parent_id"
+      : "INSERT INTO folder_parent (folder_id, parent_id) VALUES (?, ?) ON CONFLICT(folder_id) DO NOTHING";
+    let n = 0;
+    for (const pair of pairs) {
+      if (n++ >= 1000) break;
+      const id = String(pair?.id ?? "");
+      const parentId = String(pair?.parentId ?? "");
+      if (!this.validFolderId(id) || !this.validFolderId(parentId) || id === parentId || id === "0" || parentId === "-") continue;
+      this.sql.exec(sql, id, parentId);
+    }
+  }
+
+  /** Records parent links without replacing a parent learned from a later move. */
+  async rememberFolderParents(pairs: { id: string; parentId: string }[]): Promise<void> {
+    this.writeFolderParents(Array.isArray(pairs) ? pairs : [], false);
+  }
+
+  /** Sets parent links after a move this service performed. */
+  async setFolderParents(pairs: { id: string; parentId: string }[]): Promise<void> {
+    this.writeFolderParents(Array.isArray(pairs) ? pairs : [], true);
+  }
+
+  private chainOf(id: string): { chain: string[]; complete: boolean } {
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    let cur = id;
+    while (cur && cur !== "0") {
+      if (seen.has(cur)) return { chain, complete: false };
+      seen.add(cur);
+      chain.push(cur);
+      const row = this.sql.exec("SELECT parent_id FROM folder_parent WHERE folder_id = ?", cur).toArray()[0];
+      if (!row) return { chain, complete: false };
+      const parent = String(row.parent_id);
+      if (parent === "0") return { chain, complete: true };
+      cur = parent;
+    }
+    return { chain, complete: true };
+  }
+
+  /** Ancestor chain from `id` upward, not including the cloud root "0". `complete` means the walk reached "0". */
+  async resolveChains(ids: string[]): Promise<{ id: string; chain: string[]; complete: boolean }[]> {
+    const unique = [...new Set((Array.isArray(ids) ? ids : []).map((id) => String(id)))].slice(0, 1000);
+    return unique.filter((id) => this.validFolderId(id)).map((id) => ({ id, ...this.chainOf(id) }));
   }
 
   // ---------------------------------------------------------------- link revocation

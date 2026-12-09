@@ -1,6 +1,6 @@
-import { parseItemRef, verifyCap } from "../auth/caps";
+import { openCap } from "../auth/access";
 import { publicUser, requirePermission } from "../auth/session";
-import { invalidateUser, resetTokenCache, setAclCache, setLinkVersionCache, unwrap } from "../control/client";
+import { invalidateUser, rememberFolderParents, resetTokenCache, setAclCache, setLinkVersionCache, unwrap } from "../control/client";
 import { ROLES, type Role, type UserPatch } from "../control/types";
 import { auditUser, authed, type AuthedCtx, type Ctx } from "../context";
 import { control, DEFAULT_BASE_URL } from "../env";
@@ -24,7 +24,7 @@ function parseRole(raw: unknown): Role {
 async function parseRoot(a: AuthedCtx, raw: unknown): Promise<{ rootId: string; rootName: string } | undefined> {
   if (raw === undefined) return undefined;
   if (raw === null || raw === "all") return { rootId: "0", rootName: "全部文件" };
-  const folder = await verifyCap(a.caps, parseItemRef(raw, 0));
+  const folder = await openCap(a, raw, 0);
   const name = validName((raw as { name?: unknown }).name ?? folder.id, "文件夹名称");
   return { rootId: folder.id, rootName: name };
 }
@@ -102,8 +102,11 @@ export function registerAdminRoutes(router: Router): void {
   router.on("PUT", "/api/admin/acl", async (ctx) => {
     const a = await admin(ctx);
     const body = await readJson(ctx.request);
-    const folder = await verifyCap(a.caps, parseItemRef(body.folder, 0));
+    const folder = await openCap(a, body.folder, 0);
     if (folder.id === "0") throw new HttpError(400, "不能限制根目录", "bad_request");
+    if (folder.parentId !== "-" && folder.parentId !== folder.id) {
+      await rememberFolderParents(ctx.env, [{ id: folder.id, parentId: folder.parentId }]);
+    }
     const name = validName(body.name ?? folder.id, "文件夹名称");
     if (!Array.isArray(body.allowed) || body.allowed.some((u) => typeof u !== "string" || !/^[0-9a-f]{16}$/.test(u))) {
       throw new HttpError(400, "allowed 必须是用户 ID 列表", "bad_request");

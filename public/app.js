@@ -45,7 +45,7 @@
   };
   const can = (perm) => !!state.user && state.user.permissions.includes(perm);
   const currentDir = () => state.stack[state.stack.length - 1];
-  const refOf = (it) => ({ id: it.id, fid: it.fid, type: it.type, cap: it.cap });
+  const refOf = (it) => ({ id: it.id, fid: it.fid, type: it.type, parent: it.parent, cap: it.cap });
 
   // ------------------------------------------------------------------ API
   class ApiError extends Error {
@@ -82,7 +82,7 @@
     }
     return data;
   }
-  const qs = (it, extra = {}) => new URLSearchParams({ id: it.id, fid: it.fid, cap: it.cap, ...extra }).toString();
+  const qs = (it, extra = {}) => new URLSearchParams({ id: it.id, fid: it.fid, parent: it.parent ?? "", cap: it.cap, ...extra }).toString();
 
   // ------------------------------------------------------------------ toast / modal / menu
   function toast(message, kind = 'ok', ms = 3200) {
@@ -283,7 +283,7 @@
 
   // ------------------------------------------------------------------ listing
   /**
-   * Caps are invalidated when folder rules change (or after 24h). Re-derive fresh caps for the
+   * Caps are invalidated when folder rules change, content moves into a restricted folder, or after 24h. Re-derive fresh caps for the
    * current path by walking it again from the root; stop where a folder is no longer visible.
    */
   async function recoverPath() {
@@ -339,7 +339,7 @@
   }
 
   function enter(item) {
-    state.stack.push({ id: item.id, fid: item.fid, type: 0, cap: item.cap, name: item.name });
+    state.stack.push({ ...refOf(item), name: item.name });
     load(0);
   }
 
@@ -544,8 +544,8 @@
       h('option', { value: '1', text: '1 天' }), h('option', { value: '7', text: '7 天', selected: true }),
       h('option', { value: '30', text: '30 天' }), h('option', { value: '0', text: '永久' }));
     const bedTtl = h('select', null,
-      h('option', { value: '0', text: '永久有效' }), h('option', { value: '1', text: '1 天' }),
-      h('option', { value: '7', text: '7 天' }), h('option', { value: '30', text: '30 天' }));
+      h('option', { value: '30', text: '30 天', selected: true }), h('option', { value: '1', text: '1 天' }),
+      h('option', { value: '7', text: '7 天' }), h('option', { value: '0', text: '永久有效' }));
     const run = (btn, fn) => async () => {
       btn.disabled = true;
       try { await fn(); } catch (e) { fail(e); } finally { btn.disabled = false; }

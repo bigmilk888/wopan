@@ -1,6 +1,6 @@
 import { issueCap } from "../auth/caps";
 import { clearSessionCookie, issueSession, publicUser, sessionCookie, assertSameOrigin } from "../auth/session";
-import { invalidateUser, unwrap } from "../control/client";
+import { invalidateUser, revokeSession, unwrap } from "../control/client";
 import { audit, auditUser, authed, type Ctx } from "../context";
 import { control } from "../env";
 import { HttpError, json, readJson } from "../http";
@@ -32,17 +32,23 @@ export function registerAuthRoutes(router: Router): void {
     } catch {
       // Logging out without a valid session is still fine.
     }
-    if (a) auditUser(a, "logout", a.user.username);
+    if (a) {
+      // Revoke before clearing the cookie so a stolen copy of this token dies with the logout.
+      await revokeSession(ctx.env, a.auth.sid, a.auth.exp);
+      auditUser(a, "logout", a.user.username);
+    }
     return json({ ok: true }, 200, { "Set-Cookie": clearSessionCookie(ctx.request) });
   });
 
   router.on("GET", "/api/me", async (ctx) => {
     const a = await authed(ctx);
-    const root = { id: a.user.rootId, fid: a.user.rootId, type: 0 as const };
+    // "-" means the parent above an assigned subtree root is not part of the cap; "0" is the cloud root.
+    const parentId = a.user.rootId === "0" ? "0" : "-";
+    const root = { id: a.user.rootId, fid: a.user.rootId, type: 0 as const, parentId };
     const wopan = await control(ctx.env).wopanStatus();
     return json({
       user: publicUser(a.user),
-      root: { ...root, name: a.user.rootName, cap: await issueCap(a.caps, root) },
+      root: { id: root.id, fid: root.fid, type: root.type, parent: parentId, name: a.user.rootName, cap: await issueCap(a.caps, root) },
       wopan: { configured: wopan.configured },
     });
   });

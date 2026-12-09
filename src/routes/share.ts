@@ -1,4 +1,4 @@
-import { verifyRefs } from "../auth/caps";
+import { openCaps } from "../auth/access";
 import { requirePermission } from "../auth/session";
 import { unwrap } from "../control/client";
 import { auditUser, authed } from "../context";
@@ -13,7 +13,7 @@ export function registerShareRoutes(router: Router): void {
     const a = await authed(ctx);
     requirePermission(a.user, "share");
     const body = await readJson(ctx.request);
-    const items = await verifyRefs(a.caps, body.items, 100);
+    const items = await openCaps(a, body.items, 100);
     const days = body.days === undefined ? 7 : Number(body.days);
     if (!Number.isInteger(days) || days < 0 || days > 36500) throw new HttpError(400, "分享天数无效", "bad_request");
     const files = items.filter((i) => i.type === 1).map((i) => i.id);

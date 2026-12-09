@@ -1,4 +1,4 @@
-import { getUser } from "../control/client";
+import { getUser, isSessionRevoked } from "../control/client";
 import { ROLE_PERMISSIONS, type Permission, type UserRecord } from "../control/types";
 import { appSecret, sessionTtlSeconds, type Env } from "../env";
 import { HttpError, parseCookies } from "../http";
@@ -20,6 +20,8 @@ export interface AuthContext {
   user: UserRecord;
   via: "cookie" | "bearer";
   sid: string;
+  /** Absolute expiry (unix seconds) of this session token. */
+  exp: number;
 }
 
 export async function issueSession(env: Env, user: UserRecord): Promise<{ token: string; maxAge: number }> {
@@ -76,12 +78,15 @@ export async function authenticate(env: Env, request: Request): Promise<AuthCont
   if (!found) throw new HttpError(401, "请先登录", "unauthenticated");
   const result = await verifyToken<SessionPayload>(await deriveKey(appSecret(env), "session"), found.token);
   if (!result.ok) throw new HttpError(401, result.reason === "expired" ? "登录已过期，请重新登录" : "登录状态无效，请重新登录", "unauthenticated");
-  const { uid, ver, sid } = result.payload;
-  if (typeof uid !== "string" || typeof ver !== "number") throw new HttpError(401, "登录状态无效，请重新登录", "unauthenticated");
+  const { uid, ver, sid, exp } = result.payload;
+  if (typeof uid !== "string" || typeof ver !== "number" || typeof sid !== "string" || typeof exp !== "number") {
+    throw new HttpError(401, "登录状态无效，请重新登录", "unauthenticated");
+  }
   const user = await getUser(env, uid);
   if (!user || user.disabled || user.tokenVer !== ver) throw new HttpError(401, "登录状态已失效，请重新登录", "unauthenticated");
+  if (await isSessionRevoked(env, sid)) throw new HttpError(401, "登录状态已失效，请重新登录", "unauthenticated");
   if (found.via === "cookie") assertSameOrigin(request);
-  return { user, via: found.via, sid };
+  return { user, via: found.via, sid, exp };
 }
 
 export function hasPermission(user: UserRecord, perm: Permission): boolean {

@@ -1,4 +1,5 @@
-import { parseItemRef, verifyCap, verifyRefs } from "../auth/caps";
+import { authorizeItems, openCap, openCaps } from "../auth/access";
+import type { ItemRef } from "../auth/caps";
 import { deriveKey, nowSeconds, signToken, verifyToken } from "../auth/keys";
 import { authenticate, hasPermission, requirePermission } from "../auth/session";
 import { getLinkVersion, getUser } from "../control/client";
@@ -95,7 +96,7 @@ export function registerTransferRoutes(router: Router): void {
   router.on("GET", "/api/file/view", async (ctx) => {
     const a = await authed(ctx);
     requirePermission(a.user, "read");
-    const file = await verifyCap(a.caps, parseItemRef(queryRef(ctx.url, 1), 1));
+    const file = await openCap(a, queryRef(ctx.url, 1), 1);
     const name = displayName(ctx.url.searchParams.get("name"), "file");
     return proxyFile(ctx.request, await a.wopan.getDownloadUrl(file.fid), name, "inline");
   });
@@ -104,7 +105,7 @@ export function registerTransferRoutes(router: Router): void {
   router.on("GET", "/api/file/download", async (ctx) => {
     const a = await authed(ctx);
     requirePermission(a.user, "read");
-    const file = await verifyCap(a.caps, parseItemRef(queryRef(ctx.url, 1), 1));
+    const file = await openCap(a, queryRef(ctx.url, 1), 1);
     const name = displayName(ctx.url.searchParams.get("name"), "download");
     const url = await a.wopan.getDownloadUrl(file.fid);
     auditUser(a, "download", file.fid);
@@ -117,7 +118,7 @@ export function registerTransferRoutes(router: Router): void {
     const a = await authed(ctx);
     requirePermission(a.user, "share");
     const body = await readJson(ctx.request);
-    const files = (await verifyRefs(a.caps, body.items, 100)).filter((i) => i.type === 1);
+    const files = (await openCaps(a, body.items, 100)).filter((i) => i.type === 1);
     if (!files.length) throw new HttpError(400, "请选择文件", "bad_request");
     const urls = await a.wopan.getDownloadUrls(files.map((f) => f.fid));
     auditUser(a, "direct_link", files.map((f) => f.fid).join(","));
@@ -130,7 +131,7 @@ export function registerTransferRoutes(router: Router): void {
     requirePermission(a.user, "share");
     const body = await readJson(ctx.request);
     const raw = Array.isArray(body.items) ? body.items : [];
-    const files = await verifyRefs(a.caps, raw, 100);
+    const files = await openCaps(a, raw, 100);
     if (files.some((f) => f.type !== 1)) throw new HttpError(400, "文件床链接只支持文件", "bad_request");
     const names = raw.map((r) => displayName(typeof (r as { name?: unknown }).name === "string" ? (r as { name: string }).name : null, "file"));
     const ttlDaysRaw = body.ttlDays === undefined ? bedLinkTtlDays(ctx.env) : Number(body.ttlDays);
@@ -175,7 +176,7 @@ export function registerTransferRoutes(router: Router): void {
     const a = await authed(ctx);
     requirePermission(a.user, "read");
     const body = await readJson(ctx.request);
-    const items = await verifyRefs(a.caps, body.items);
+    const items = await openCaps(a, body.items);
     const files = items.filter((i) => i.type === 1).map((i) => i.fid);
     const dirs = items.filter((i) => i.type === 0).map((i) => i.id);
     const name = displayName(str(body, "name", 255).replace(/\.zip$/i, ""), "wopan-download");
@@ -207,7 +208,7 @@ export function registerTransferRoutes(router: Router): void {
     const a = await authed(ctx);
     requirePermission(a.user, "write");
     const body = await readJson(ctx.request);
-    const dir = await verifyCap(a.caps, parseItemRef(body.dir, 0));
+    const dir = await openCap(a, body.dir, 0);
     const fileName = validName(body.fileName, "文件名");
     const fileSize = Number(body.fileSize);
     if (!Number.isSafeInteger(fileSize) || fileSize < 0) throw new HttpError(400, "文件大小无效", "bad_request");
@@ -228,6 +229,7 @@ export function registerTransferRoutes(router: Router): void {
     if (!result.ok) throw new HttpError(403, "上传会话无效或已过期", "bad_upload_session");
     const t = result.payload;
     if (t.u !== a.user.id) throw new HttpError(403, "上传会话不属于当前用户", "bad_upload_session");
+    await authorizeItems(a, [{ id: t.dir, fid: t.dir, type: 0, parentId: "0" } satisfies ItemRef]);
     const partIndex = Number(ctx.url.searchParams.get("part"));
     if (!Number.isInteger(partIndex) || partIndex < 1 || partIndex > t.tp) throw new HttpError(400, "分片序号无效", "bad_request");
     const expected = partIndex < t.tp ? PART_SIZE : t.s - PART_SIZE * (t.tp - 1);
@@ -245,7 +247,7 @@ export function registerTransferRoutes(router: Router): void {
   router.on("PUT", "/api/upload", async (ctx) => {
     const a = await authed(ctx);
     requirePermission(a.user, "write");
-    const dir = await verifyCap(a.caps, parseItemRef(queryRef(ctx.url, 0), 0));
+    const dir = await openCap(a, queryRef(ctx.url, 0), 0);
     const fileName = validName(ctx.url.searchParams.get("name"), "文件名");
     const fileSize = Number(ctx.request.headers.get("Content-Length"));
     if (!ctx.request.headers.get("Content-Length") || !Number.isSafeInteger(fileSize) || fileSize < 0) {

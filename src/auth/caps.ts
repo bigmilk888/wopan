@@ -1,10 +1,14 @@
 /**
  * Capabilities: every item id the server hands to a user comes with an HMAC "cap" that binds
- * (user, user's root, ACL version, item id, fid, type, expiry). Any operation on an item must
- * present a valid cap, which proves the user reached the item by listing a folder they are
- * allowed to see. Guessing or reusing ids from elsewhere therefore cannot bypass folder rules.
+ * (user, user's root, ACL version, item id, fid, type, parent directory, expiry). Any operation
+ * on an item must present a valid cap, which proves the user reached the item by listing a
+ * folder they are allowed to see. Guessing or reusing ids from elsewhere therefore cannot
+ * bypass folder rules.
  *
- * Changing folder rules bumps the ACL version, which invalidates every outstanding cap.
+ * Changing folder rules, or moving an item into a stricter restriction, bumps the ACL version,
+ * which invalidates every outstanding cap. Callers also re-check the parent chain on use
+ * (see auth/access.ts) so a cap cannot be used to read content that now sits under a
+ * restricted folder the user cannot enter.
  */
 import type { UserRecord } from "../control/types";
 import { appSecret, type Env } from "../env";
@@ -18,6 +22,8 @@ export interface ItemRef {
   id: string;
   fid: string;
   type: 0 | 1;
+  /** Directory this item was listed from. "0" is the cloud root; "-" is an assigned user-root anchor. */
+  parentId: string;
 }
 
 export interface CapContext {
@@ -31,7 +37,7 @@ export async function capContext(env: Env, user: UserRecord, aclVersion: number)
 }
 
 function capData(ctx: CapContext, item: ItemRef, exp: number): string {
-  return ["v1", ctx.user.id, ctx.user.rootId, ctx.aclVersion, item.type, item.id, item.fid, exp].join("|");
+  return ["v2", ctx.user.id, ctx.user.rootId, ctx.aclVersion, item.type, item.id, item.fid, item.parentId, exp].join("|");
 }
 
 /** Expiry rounded up to the hour so repeated listings return identical caps. */
@@ -50,11 +56,12 @@ export function parseItemRef(raw: unknown, expectType?: 0 | 1): ItemRef & { cap:
   const id = String(r.id ?? "");
   const fid = String(r.fid ?? r.id ?? "");
   const type = Number(r.type) === 0 ? 0 : 1;
+  const parentId = String(r.parent ?? r.parentId ?? "");
   const cap = typeof r.cap === "string" ? r.cap : "";
   if (!ID_RE.test(id) || !ID_RE.test(fid)) throw new HttpError(400, "项目 ID 格式错误", "bad_request");
-  if (!cap || cap.length > 64) throw new HttpError(403, "缺少访问凭证", "bad_cap");
+  if (!ID_RE.test(parentId) || !cap || cap.length > 64) throw new HttpError(403, "访问凭证无效或已失效，请刷新列表", "bad_cap");
   if (expectType !== undefined && type !== expectType) throw new HttpError(400, expectType === 0 ? "目标必须是文件夹" : "目标必须是文件", "bad_request");
-  return { id, fid, type, cap };
+  return { id, fid, type, parentId, cap };
 }
 
 export async function verifyCap(ctx: CapContext, ref: ItemRef & { cap: string }): Promise<ItemRef> {
@@ -64,7 +71,7 @@ export async function verifyCap(ctx: CapContext, ref: ItemRef & { cap: string })
   if (exp < nowSeconds()) throw new HttpError(403, "访问凭证已过期，请刷新列表", "cap_expired");
   const valid = await verifyShortMac(ctx.key, capData(ctx, ref, exp), ref.cap.slice(dot + 1));
   if (!valid) throw new HttpError(403, "访问凭证无效或已失效，请刷新列表", "bad_cap");
-  return { id: ref.id, fid: ref.fid, type: ref.type };
+  return { id: ref.id, fid: ref.fid, type: ref.type, parentId: ref.parentId };
 }
 
 export async function verifyRefs(ctx: CapContext, raw: unknown, max = 500): Promise<ItemRef[]> {
