@@ -37,7 +37,7 @@ header.top {
 }
 .brand { display: flex; align-items: center; gap: 10px; }
 .brand img { width: 34px; height: 34px; border-radius: 10px; }
-.brand h1 { margin: 0; font-size: 18px; letter-spacing: .02em; }
+.brand h1 { margin: 0; font-size: 18px; letter-spacing: .02em; white-space: nowrap; }
 .top-actions { display: flex; align-items: center; gap: 8px; }
 .user-chip { display: inline-flex; align-items: center; gap: 6px; }
 .role-badge {
@@ -112,6 +112,9 @@ table.files tr.dir .name-btn { font-weight: 600; }
 .col-time { width: 170px; }
 .col-ops { width: 1%; white-space: nowrap; }
 .name-cell { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.name-col { min-width: 0; flex: 1; }
+.meta { font-size: 11px; color: var(--ink-soft); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.show-mobile { display: none; }
 .name-cell img { width: 26px; height: 26px; flex: none; }
 .name-btn {
   height: auto; padding: 0; border: 0; background: none; box-shadow: none; text-align: left;
@@ -193,7 +196,8 @@ table.grid td .ops { justify-content: flex-start; flex-wrap: wrap; }
 .upload-panel .head { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid rgba(124, 185, 168, .25); font-weight: 700; font-size: 13px; }
 .upload-item { padding: 8px 12px; border-bottom: 1px solid rgba(124, 185, 168, .15); font-size: 12px; }
 .upload-item .row { display: flex; justify-content: space-between; gap: 8px; }
-.upload-item .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload-item .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.upload-item .status { white-space: pre-line; line-height: 1.5; }
 .track { height: 6px; background: #eee6d4; border-radius: 99px; margin-top: 6px; overflow: hidden; }
 .bar { height: 100%; width: 0; background: var(--sage); transition: width .2s; }
 .upload-item.error .bar { background: var(--danger); }
@@ -215,8 +219,53 @@ table.grid td .ops { justify-content: flex-start; flex-wrap: wrap; }
 
 @media (max-width: 720px) {
   .hide-mobile { display: none; }
-  .name-btn { max-width: 52vw; }
-  .ops .opt { display: none; }
-  .upload-panel { left: 16px; right: 16px; width: auto; }
+  .show-mobile { display: block; }
+  input, select, textarea { font-size: 16px; } /* 避免 iOS 聚焦时自动放大 */
+
+  header.top { padding: 0 10px; gap: 6px; min-height: 52px; }
+  .brand { gap: 6px; flex: none; }
+  .brand img { width: 28px; height: 28px; }
   .brand h1 { font-size: 16px; }
+  .top-actions { gap: 4px; min-width: 0; }
+  .top-actions button { padding: 0 8px; height: 32px; font-size: 12px; }
+  .user-chip #userName { max-width: 64px; overflow: hidden; text-overflow: ellipsis; }
+
+  main { margin: 10px auto; padding: 0 8px calc(24px + env(safe-area-inset-bottom)); }
+  .list-head { top: 52px; padding: 8px; border-radius: 14px; }
+  .toolbar { gap: 6px; }
+  .toolbar .crumbs { flex: 1 0 100%; order: -1; padding: 2px 0 4px; }
+  .toolbar .spacer { display: none; }
+  .toolbar > button { flex: 1 1 0; padding: 0 6px; min-width: 0; }
+  .bulk-bar { gap: 6px; padding: 6px 8px; }
+
+  .table-wrap { margin-top: 8px; border-radius: 14px; }
+  table.files { table-layout: fixed; }
+  table.files th, table.files td { padding: 9px 6px; }
+  .col-check { width: 34px; }
+  .col-ops { width: 64px; white-space: nowrap; }
+  .name-cell { gap: 8px; }
+  .name-cell img { width: 24px; height: 24px; }
+  .name-btn { max-width: 100%; font-size: 14px; }
+  .ops .opt, .ops .opt-m { display: none; }
+  .ops { justify-content: flex-end; }
+  .more-btn { width: 52px; }
+  .pager { flex-wrap: wrap; justify-content: center; padding: 10px 8px; }
+
+  .menu { min-width: 180px; }
+  .menu button { height: 42px; font-size: 14px; }
+
+  .mask { align-items: flex-end; padding: 0; }
+  .modal { max-width: none; max-height: 92vh; border-radius: 18px 18px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+  .modal-head, .modal-body, .modal-foot { padding-left: 14px; padding-right: 14px; }
+  .modal-foot { flex-wrap: wrap; }
+  .modal-foot button { flex: 1 1 auto; }
+  .copy-row { flex-wrap: wrap; }
+  .copy-row input { flex: 1 1 100%; }
+  table.grid { display: block; overflow-x: auto; }
+
+  .upload-panel { left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); width: auto; max-height: 45vh; border-radius: 14px; }
+  .upload-item { padding: 10px 12px; }
+  .upload-item .row.muted { flex-direction: column; gap: 2px; }
+  .upload-item .status { font-size: 12px; }
+  .toasts { top: 60px; }
 }

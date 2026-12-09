@@ -444,13 +444,15 @@
         ops.append(h('button', { class: 'small', text: '打开', onclick: () => enter(it) }));
       } else {
         ops.append(h('button', { class: 'small opt', text: '预览', onclick: () => preview(it) }));
-        ops.append(h('button', { class: 'small', text: '下载', onclick: () => download(it) }));
+        ops.append(h('button', { class: 'small opt-m', text: '下载', onclick: () => download(it) }));
       }
-      const more = h('button', { class: 'small', text: '更多', 'aria-haspopup': 'menu', onclick: () => openMenu(more, itemMenu(it)) });
+      const more = h('button', { class: 'small more-btn', text: '更多', 'aria-label': `更多操作：${it.name}`, 'aria-haspopup': 'menu', onclick: () => openMenu(more, itemMenu(it)) });
       ops.append(more);
       tbody.append(h('tr', { class: isDir ? 'dir' : 'file' },
         h('td', { class: 'col-check' }, check),
-        h('td', null, h('div', { class: 'name-cell' }, h('img', { src: iconFor(it), alt: '' }), nameBtn, it.restricted ? h('span', { class: 'lock', text: '受限' }) : null)),
+        h('td', { class: 'col-name' }, h('div', { class: 'name-cell' }, h('img', { src: iconFor(it), alt: '' }),
+          h('div', { class: 'name-col' }, nameBtn, h('div', { class: 'meta show-mobile', text: isDir ? formatTime(it.createTime) : `${formatSize(it.size)} · ${formatTime(it.createTime)}` })),
+          it.restricted ? h('span', { class: 'lock', text: '受限' }) : null)),
         h('td', { class: 'col-size hide-mobile', text: isDir ? '-' : formatSize(it.size) }),
         h('td', { class: 'col-time hide-mobile', text: formatTime(it.createTime) }),
         h('td', { class: 'col-ops' }, ops),
@@ -464,6 +466,7 @@
     const isDir = it.type === 0;
     return [
       isDir ? { label: '打包下载', onClick: () => packDownload([it]) } : { label: '预览', onClick: () => preview(it) },
+      !isDir && { label: '下载', onClick: () => download(it) },
       !isDir && { label: '通过服务器下载', onClick: () => download(it, true) },
       can('share') && { label: '分享 / 链接', onClick: () => shareDialog([it]) },
       can('write') && '-',
@@ -760,7 +763,7 @@
     $('uploadPanel').hidden = false;
     for (const file of files) {
       const bar = h('div', { class: 'bar' });
-      const status = h('span', { text: '等待中' });
+      const status = h('span', { class: 'status', text: '等待中' });
       const cancel = h('button', { class: 'small ghost', text: '取消' });
       const actions = h('span', { class: 'actions' }, cancel);
       const el = h('div', { class: 'upload-item' },
@@ -915,20 +918,23 @@
       const cur = resumeStore.get(task.fp);
       if (cur) { cur.done = Array.from(doneSet); resumeStore.put(task.fp, cur); }
     };
-    const loaded = new Array(total + 1).fill(0);   // 浏览器已发出的字节（会先进 Cloudflare 边缘缓存）
-    const sentAt = new Array(total + 1).fill(0);   // 分片开始发送的时间
-    const sizes = new Array(total + 1).fill(0);
-    const viaRelay = new Array(total + 1).fill(false);
+    // 每个分片最多两份同时在传（掉队时由空闲通道再传一份），以先完成的为准，另一份立即取消。
+    // copies[i] = [{ ch: 'relay' | 'worker', sentAt, loaded, size, xhr }]
+    const MAX_COPIES = 2;
+    const copies = Array.from({ length: total + 1 }, () => []);
     const relayUrl = init.relay || null;
-    let relayParts = 0;
     const started = Date.now();
     const partBytes = (i) => Math.min(i * init.partSize, file.size) - (i - 1) * init.partSize;
     let doneParts = doneSet.size;
     let doneBytes = 0;
     for (const i of doneSet) doneBytes += partBytes(i);
     const resumedBytes = doneBytes; // 续传前已完成的量不计入本次速度
+    const chan = { relay: { parts: 0, bytes: 0 }, worker: { parts: 0, bytes: 0 } };
     let note = doneSet.size ? `续传：已完成 ${doneSet.size}/${total} 片` : '';
     if (note) setTimeout(() => { if (note.startsWith('续传')) note = ''; }, 2500);
+    const rateOf = (ch) => (ch === 'relay' ? relay.rate : uploads.connRate);
+    const expectedSecs = (ch, size) => Math.max(ch === 'relay' ? 1 : 3, size / rateOf(ch));
+    const inFlight = () => copies.some((c) => c.length);
     // 浏览器的上传进度只代表数据到了 Cloudflare 边缘，真正转给云盘要慢得多，且分片要整片完成才有回执。
     // 进行中的分片按「已用时间 / 预计耗时」估算：预计耗时内线性走到 80%，超时后缓慢逼近 99%，
     // 线路比预期慢时也不会卡住；不超过浏览器已发出的量。单连接速度按完成的分片校准并保存在本机。
@@ -936,57 +942,104 @@
       if (t <= expected * 0.8) return t / expected;
       return 0.8 + 0.19 * (1 - Math.exp(-(t - expected * 0.8) / (expected * 0.6)));
     };
+    const copyEstimate = (c, now) => Math.min(c.loaded, c.size * partFraction((now - c.sentAt) / 1000, expectedSecs(c.ch, c.size)));
+    // 各通道已完成 + 进行中的估算字节；同一片多份在传时只算估算最多的那一份，总数不重复计算。
     const estimate = () => {
       const now = Date.now();
-      let bytes = doneBytes;
+      const by = { relay: chan.relay.bytes, worker: chan.worker.bytes };
       for (let i = 1; i <= total; i++) {
-        if (!sentAt[i]) continue;
-        const expected = Math.max(viaRelay[i] ? 1 : 3, sizes[i] / (viaRelay[i] ? relay.rate : uploads.connRate));
-        bytes += Math.min(loaded[i], sizes[i] * partFraction((now - sentAt[i]) / 1000, expected));
+        let best = null;
+        let bestBytes = -1;
+        for (const c of copies[i]) { const b = copyEstimate(c, now); if (b > bestBytes) { best = c; bestBytes = b; } }
+        if (best) by[best.ch] += bestBytes;
       }
-      return bytes;
+      return { relay: by.relay, worker: by.worker, total: resumedBytes + by.relay + by.worker };
     };
     const showProgress = () => {
       if (task.cancelled || task.failed || task.done) return;
-      const bytes = estimate();
-      const pct = Math.min(99, (bytes / file.size) * 100); // 收到全部回执前不显示 100%
+      const est = estimate();
+      const pct = Math.min(99, (est.total / file.size) * 100); // 收到全部回执前不显示 100%
       const secs = (Date.now() - started) / 1000;
-      const speed = secs >= 2 ? `，${formatSize(Math.max(0, bytes - resumedBytes) / secs)}/s` : '';
       task.bar.style.width = `${pct.toFixed(1)}%`;
-      const via = relayParts ? `，中转 ${relayParts} 片` : '';
-      setTask(task, note || `上传中 ${pct.toFixed(0)}%（已完成 ${doneParts}/${total} 片${via}${speed}）`);
+      if (note) return setTask(task, note);
+      const rate = (b) => `${formatSize(b / secs)}/s`;
+      let text = `上传中 ${pct.toFixed(0)}% · 已完成 ${doneParts}/${total} 片`;
+      if (secs >= 2) text += ` · ${rate(est.relay + est.worker)}`;
+      if (relayUrl && secs >= 2) {
+        text += `\n中转 ${chan.relay.parts} 片 ${rate(est.relay)} ＋ Worker ${chan.worker.parts} 片 ${rate(est.worker)}`;
+      }
+      setTask(task, text);
     };
     const ticker = setInterval(showProgress, 1000);
     const stopped = () => task.cancelled || task.failed;
-    const finishPart = (i, size, secs, isRelay) => {
+    const calibrate = (c) => {
       // 只用接近整片大小的分片校准（末尾小分片耗时主要是固定开销）。
-      if (size >= init.partSize / 2) {
-        if (isRelay) {
-          relay.rate = relay.rate * 0.5 + (size / secs) * 0.5;
-          try { localStorage.setItem('wopan.relayRate', String(Math.round(relay.rate))); } catch (_) { /* ignore */ }
-        } else {
-          uploads.connRate = uploads.connRate * 0.5 + (size / secs) * 0.5;
-          try { localStorage.setItem('wopan.connRate', String(Math.round(uploads.connRate))); } catch (_) { /* ignore */ }
-        }
+      if (c.size < init.partSize / 2) return;
+      const secs = Math.max(c.ch === 'relay' ? 0.5 : 1, (Date.now() - c.sentAt) / 1000);
+      if (c.ch === 'relay') {
+        relay.rate = relay.rate * 0.5 + (c.size / secs) * 0.5;
+        try { localStorage.setItem('wopan.relayRate', String(Math.round(relay.rate))); } catch (_) { /* ignore */ }
+      } else {
+        uploads.connRate = uploads.connRate * 0.5 + (c.size / secs) * 0.5;
+        try { localStorage.setItem('wopan.connRate', String(Math.round(uploads.connRate))); } catch (_) { /* ignore */ }
       }
-      sentAt[i] = 0;
-      loaded[i] = 0;
+    };
+    // 某一份先完成：记入进度，并取消同一片的其它份。
+    const finishPart = (i, mine) => {
+      calibrate(mine);
+      const others = copies[i].filter((c) => c !== mine);
+      copies[i] = [];
+      for (const o of others) if (o.xhr) o.xhr.abort();
       markDone(i);
-      doneBytes += size;
+      doneBytes += mine.size;
       doneParts++;
-      if (isRelay) relayParts++;
+      chan[mine.ch].parts++;
+      chan[mine.ch].bytes += mine.size;
       showProgress();
     };
     const blobOf = (i) => file.slice((i - 1) * init.partSize, Math.min(i * init.partSize, file.size));
-    // 续传时跳过已完成的分片；云盘在收齐全部分片后合并，与顺序无关。
+    // 续传时跳过已完成的分片；云盘在收齐全部分片后合并，与顺序无关。中转从队首取，Worker 从队尾取。
     const queue = Array.from({ length: total }, (_, k) => k + 1).filter((i) => !doneSet.has(i));
-
-    // 走 Worker：断网等待、指数退避重试。
-    const workerPart = async (i) => {
+    const startCopy = (i, ch) => {
       const blob = blobOf(i);
+      const copy = { ch, sentAt: Date.now(), loaded: 0, size: blob.size, xhr: null };
+      copies[i].push(copy);
+      const sending = sendPart(task, init.session, i, blob, (n) => { copy.loaded = n; }, ch === 'relay' ? relayUrl : null);
+      copy.xhr = [...task.xhrs].pop();
+      return { copy, sending };
+    };
+    const dropCopy = (i, copy) => { copies[i] = copies[i].filter((c) => c !== copy); };
+    // 失败的一份：同一片还有别的份在传就交给它，否则放回队列（不重复入队）。
+    const requeue = (i) => { if (!copies[i].length && !doneSet.has(i) && !queue.includes(i)) queue.unshift(i); };
+
+    // 挑一片掉队的分片给 ch 通道再传一份：只有一份在传，且已明显超时，或预计 ch 通道能更早传完。
+    const pickHedge = (ch) => {
+      const now = Date.now();
+      let best = 0;
+      let bestScore = 0;
+      for (let i = 1; i <= total; i++) {
+        if (doneSet.has(i) || copies[i].length !== 1) continue;
+        const c = copies[i][0];
+        const el = (now - c.sentAt) / 1000;
+        const exp = expectedSecs(c.ch, c.size);
+        const mine = expectedSecs(ch, c.size);
+        const straggling = el > exp * 1.5 + 3;          // 明显超时（如中转到联通的某个连接特别慢）
+        const faster = exp - el > mine + 2;              // 剩余时间比新开一份还长（如中转兜底 Worker）
+        if (!straggling && !faster) continue;
+        // Worker 慢，只兜底明显超时、且超出时间已比 Worker 一片还长的分片。
+        if (ch === 'worker' && !(straggling && el - exp > mine)) continue;
+        const score = straggling ? el - exp + 1000 : exp - el;
+        if (score > bestScore) { best = i; bestScore = score; }
+      }
+      return best;
+    };
+
+    // 走 Worker：断网等待、指数退避重试；同一片已由别的份完成或还有别的份在传时安静退出。
+    const workerPart = async (i, hedge) => {
       await acquirePartSlot();
       try {
         for (let attempt = 0; ; attempt++) {
+          if (doneSet.has(i)) return;
           if (stopped()) throw new ApiError(0, '已取消', 'aborted');
           if (!navigator.onLine) {
             // 断网：不消耗重试次数，恢复联网后自动继续。
@@ -997,114 +1050,111 @@
             attempt = 0;
             if (stopped()) throw new ApiError(0, '已取消', 'aborted');
           }
-          sizes[i] = blob.size;
-          sentAt[i] = Date.now();
-          loaded[i] = 0;
-          viaRelay[i] = false;
+          if (hedge && copies[i].length >= MAX_COPIES) return;
+          const { copy, sending } = startCopy(i, 'worker');
           try {
-            await sendPart(task, init.session, i, blob, (n) => { loaded[i] = n; });
-            break;
+            await sending;
+            if (!doneSet.has(i)) finishPart(i, copy);
+            return;
           } catch (e) {
-            sentAt[i] = 0;
-            loaded[i] = 0;
+            dropCopy(i, copy);
+            if (doneSet.has(i)) return;
+            if (copies[i].length && !stopped()) return; // 别的份还在传，交给它
             const retryable = (e.status === 0 && e.code !== 'aborted') || e.status === 429 || e.status >= 500;
             if (stopped() || !retryable || attempt >= 5) throw e;
             const wait = Math.min(30, 2 ** attempt);
             note = navigator.onLine ? `分片 ${i} 失败，${wait} 秒后重试…` : '网络已断开，恢复后自动继续…';
             showProgress();
-            for (let t = 0; t < wait * 2 && !stopped() && navigator.onLine; t++) await sleep(500);
+            for (let t = 0; t < wait * 2 && !stopped() && navigator.onLine && !doneSet.has(i); t++) await sleep(500);
             note = '';
           }
         }
-        finishPart(i, blob.size, Math.max(1, (Date.now() - sentAt[i]) / 1000), false);
       } finally {
         releasePartSlot();
       }
     };
 
-    // 走中转：连不上或繁忙 → 分片放回队列并暂停中转 60 秒；云盘/中转临时错误 → 放回队列重试；
-    // 会话无效等 4xx → 整个文件失败（走 Worker 也会失败）。返回 false 表示中转暂不可用。
+    // 走中转。连不上、繁忙或连续失败 → 暂停中转（60 秒；比 Worker 还慢 → 5 分钟），交给 Worker。
+    // 会话无效等 4xx → 整个文件失败（走 Worker 也会失败）。
     const relayPart = async (i) => {
-      const blob = blobOf(i);
       relay.active++;
-      sizes[i] = blob.size;
-      sentAt[i] = Date.now();
-      loaded[i] = 0;
-      viaRelay[i] = true;
-      // 看门狗：20 秒后浏览器→中转的发送速度仍低于 Worker（例如浏览器走了很慢的代理），
-      // 就放弃这一片、暂停中转 5 分钟，全部交给 Worker。
       let slow = false;
-      const sending = sendPart(task, init.session, i, blob, (n) => { loaded[i] = n; }, relayUrl);
-      const xhr = [...task.xhrs].pop();
+      const { copy, sending } = startCopy(i, 'relay');
+      // 看门狗：20 秒后浏览器→中转的发送速度仍低于 Worker（例如走了很慢的代理），放弃这一份。
       const watchdog = setInterval(() => {
-        const secs = (Date.now() - sentAt[i]) / 1000;
-        if (secs >= 20 && loaded[i] < blob.size && loaded[i] / secs < Math.max(uploads.connRate, 128 * 1024)) {
+        const secs = (Date.now() - copy.sentAt) / 1000;
+        if (secs >= 20 && copy.loaded < copy.size && copy.loaded / secs < Math.max(uploads.connRate, 128 * 1024)) {
           slow = true;
-          xhr && xhr.abort();
+          if (copy.xhr) copy.xhr.abort();
         }
       }, 2000);
       try {
         await sending.finally(() => clearInterval(watchdog));
         relay.fails = 0;
-        finishPart(i, blob.size, Math.max(0.5, (Date.now() - sentAt[i]) / 1000), true);
-        return true;
+        if (!doneSet.has(i)) finishPart(i, copy);
       } catch (e) {
-        sentAt[i] = 0;
-        loaded[i] = 0;
+        dropCopy(i, copy);
+        if (doneSet.has(i)) return;            // 别的份先完成，这份被取消
         if (slow && !stopped()) {
-          queue.unshift(i);
+          requeue(i);
           relay.downUntil = Date.now() + 5 * 60000;
-          return false;
+          return;
         }
         if (stopped() || e.code === 'aborted') throw e;
         if (e.status && e.status < 500 && e.status !== 429) throw e;
-        queue.unshift(i);
-        // 连不上、繁忙，或连续失败（如中转进程挂了、Caddy 返回 502）→ 暂停中转，交给 Worker。
+        requeue(i);
         relay.fails = (relay.fails || 0) + 1;
         if (e.status === 0 || e.status === 503 || e.status === 429 || e.status >= 520 || relay.fails >= 2) {
           relay.fails = 0;
           relay.downUntil = Date.now() + 60000;
-          return false;
+          return;
         }
         await sleep(1000);
-        return true;
       } finally {
         relay.active--;
       }
     };
 
-    let relayWorkers = 0;
     const relayLoop = async () => {
-      relayWorkers++;
-      try {
-        // 中转暂停期间不退出：等暂停结束（60 秒）后，同一个文件剩下的分片会重新分给中转。
-        while (queue.length && !stopped()) {
-          if (!relayUp(relayUrl) || !navigator.onLine || relay.active >= RELAY_SLOTS) { await sleep(500); continue; }
-          await relayPart(queue.shift());
-        }
-      } finally {
-        relayWorkers--;
+      // 中转暂停期间不退出：等暂停结束后，同一个文件剩下的分片会重新分给中转。
+      while (!stopped() && (queue.length || workerFirst.length || inFlight())) {
+        if (!relayUp(relayUrl) || !navigator.onLine || relay.active >= RELAY_SLOTS) { await sleep(300); continue; }
+        if (queue.length) { await relayPart(queue.shift()); continue; }
+        const h = pickHedge('relay');
+        if (h) await relayPart(h); else await sleep(300);
       }
     };
-    // Worker 单片要几十秒；只有当队列比「中转在这段时间内能传完的片数」还长时才分给 Worker，
-    // 避免文件最后卡在慢的 Worker 分片上。中转不可用时 Worker 全部接手。
+    // Worker：开局先按速度比例分到一份（2 片以上的文件至少 1 片），之后一直用满并发从队尾取；
+    // 队列取完后只兜底明显掉队的分片。中转不可用时全部接手。
+    const workerFirst = [];
+    if (relayUrl && relayUp(relayUrl) && queue.length >= 2) {
+      const wTotal = MAX_PARTS_IN_FLIGHT * uploads.connRate;
+      const rTotal = RELAY_SLOTS * relay.rate;
+      const share = Math.min(MAX_PARTS_IN_FLIGHT, queue.length - 1, Math.max(1, Math.round(queue.length * wTotal / (wTotal + rTotal))));
+      for (let k = 0; k < share; k++) workerFirst.push(queue.pop());
+    }
     const workerLoop = async () => {
-      while (queue.length && !stopped()) {
-        if (relayUp(relayUrl) && relayWorkers > 0) {
-          const workerSecs = init.partSize / uploads.connRate;
-          const reserve = Math.ceil((RELAY_SLOTS * relay.rate * workerSecs) / init.partSize);
-          if (queue.length <= reserve) { await sleep(500); continue; }
-        }
-        await workerPart(queue.shift());
+      while (!stopped()) {
+        if (workerFirst.length) { await workerPart(workerFirst.shift(), false); continue; }
+        if (queue.length) { await workerPart(relayUrl ? queue.pop() : queue.shift(), false); continue; }
+        if (!inFlight()) return;
+        const h = relayUrl ? pickHedge('worker') : 0;
+        if (h) await workerPart(h, true); else await sleep(500);
       }
     };
 
     try {
-      while (queue.length && !stopped()) {
+      while (!stopped() && (queue.length || workerFirst.length || inFlight())) {
         const pools = [];
         if (relayUrl) for (let k = 0; k < RELAY_SLOTS; k++) pools.push(relayLoop());
-        for (let k = 0; k < Math.min(PART_CONCURRENCY, queue.length); k++) pools.push(workerLoop());
+        for (let k = 0; k < PART_CONCURRENCY; k++) pools.push(workerLoop());
         await Promise.all(pools);
+        // 兜底：没有在传、也不在队列里的未完成分片重新入队，保证不会漏片。
+        if (!stopped()) {
+          for (let i = 1; i <= total; i++) {
+            if (!doneSet.has(i) && !queue.includes(i) && !workerFirst.includes(i) && !copies[i].length) queue.push(i);
+          }
+        }
       }
       if (task.cancelled) return;
     } catch (e) {
