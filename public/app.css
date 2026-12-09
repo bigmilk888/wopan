@@ -550,6 +550,15 @@ table.grid .empty { text-align: center; color: var(--text-3); padding: 40px; }
 .drop-box i[data-icon] { width: 40px; height: 40px; animation: bob 1s ease-in-out infinite alternate; }
 .drop-box b { font-size: 18px; }
 .drop-box small { color: var(--text-2); }
+html.no-dir-upload .dir-upload { display: none !important; }
+.up-item.group .up-name::after { content: "文件夹"; margin-left: 8px; padding: 1px 6px; border-radius: 6px; font-size: 11px; font-weight: 500; color: var(--primary); background: var(--primary-soft); vertical-align: 1px; }
+.up-now { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.up-fails { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #fdecec; font-size: 12px; color: #b4232a; display: grid; gap: 6px; }
+.up-fails[hidden] { display: none; }
+.up-fails .fail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+.up-fails ul { margin: 0; padding-left: 16px; color: #7f1d1d; max-height: 96px; overflow: auto; }
+.up-fails li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drop-box small { color: var(--text-2); }
 @keyframes bob { to { transform: translateY(-6px); } }
 
 /* ---------- toast ---------- */
@@ -635,8 +644,8 @@ table.grid .empty { text-align: center; color: var(--text-3); padding: 40px; }
   .toolbar, .bulk-bar { flex-wrap: wrap; padding: 8px 8px 8px 6px; gap: 4px; min-height: 52px; }
   .toolbar .crumbs { flex: 1; order: 0; }
   .toolbar .spacer { display: none; }
-  .toolbar #mkdirBtn span, .toolbar #uploadBtn span { display: none; }
-  .toolbar #mkdirBtn, .toolbar #uploadBtn { width: 36px; padding: 0; }
+  .toolbar #mkdirBtn span, .toolbar #uploadBtn span, .toolbar #folderUploadBtn span { display: none; }
+  .toolbar #mkdirBtn, .toolbar #uploadBtn, .toolbar #folderUploadBtn { width: 36px; padding: 0; }
   .toolbar .seg { display: none; }
   .crumbs button { max-width: 120px; padding: 0 6px; }
   .bulk-bar button.small span { display: none; }

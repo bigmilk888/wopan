@@ -42,6 +42,7 @@
   const ICONS = {
     home: 'M3.5 10.2 12 3.5l8.5 6.7V19a1.5 1.5 0 0 1-1.5 1.5h-4.5v-6h-5v6H5A1.5 1.5 0 0 1 3.5 19z',
     folder: 'M3 7.5A2.5 2.5 0 0 1 5.5 5h3.8l2.2 2.2h7A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z',
+    folderUp: 'M3 7.5A2.5 2.5 0 0 1 5.5 5h3.8l2.2 2.2h7A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5zM12 17v-6.5M9.2 13.2 12 10.4l2.8 2.8',
     folderPlus: 'M3 7.5A2.5 2.5 0 0 1 5.5 5h3.8l2.2 2.2h7A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5zM12 10.5v6M9 13.5h6',
     link: 'M10 13.5a4 4 0 0 0 5.7.3l3-3a4 4 0 0 0-5.7-5.6l-1.2 1.2M14 10.5a4 4 0 0 0-5.7-.3l-3 3a4 4 0 0 0 5.7 5.6l1.2-1.2',
     shield: 'M12 3.2 19.5 6v5.6c0 4.4-3.1 8.1-7.5 9.2-4.4-1.1-7.5-4.8-7.5-9.2V6zM9 12l2.2 2.2L15.5 10',
@@ -192,6 +193,7 @@
     const el = h('div', { class: `toast ${kind}` }, icon(kind === 'error' ? 'warn' : 'check'), h('span', { text: message }));
     $('toasts').append(el);
     setTimeout(() => el.remove(), ms);
+    return el;
   }
   const fail = (e) => toast(e && e.message ? e.message : String(e), 'error', 5000);
 
@@ -1356,6 +1358,18 @@
       task.status);
   }
 
+  // 文件夹里的单个文件不单独显示卡片：界面元素不挂到页面上，进度汇总到文件夹卡片。
+  function buildMemberUi(task) {
+    const div = () => h('div');
+    Object.assign(task, { pct: div(), sub: div(), status: div(), actions: div(), bar: div(), legend: div(), el: div() });
+    task.flow = {
+      el: div(), state: null,
+      start() {}, stop() {},
+      update(o) { this.state = o; },
+      pulse() { task.group.flow.pulse(); },
+    };
+  }
+
   function enqueueUploads(fileList, opts = {}) {
     if (!can('write')) return toast('没有上传权限', 'error');
     const files = Array.from(fileList || []).filter((f) => f && f.size >= 0);
@@ -1380,8 +1394,297 @@
     pumpUploads();
   }
 
+  // ------------------------------------------------------------------ folder upload
+  // 系统自动生成的文件，上传没有意义
+  const JUNK = /^(\.DS_Store|Thumbs\.db|desktop\.ini|\._.*)$/i;
+
+  // 拖放：必须在 drop 事件里同步取出 entry，之后再异步遍历。
+  function entriesOf(dt) {
+    const items = Array.from((dt && dt.items) || []).filter((it) => it.kind === 'file');
+    const entries = items.map((it) => (it.webkitGetAsEntry ? it.webkitGetAsEntry() : null));
+    if (!entries.length || entries.some((e) => !e)) return null; // 不支持 entry 的浏览器：退回普通文件列表
+    return entries;
+  }
+  async function walkEntries(entries, onProgress) {
+    const out = [];
+    const fileOf = (entry) => new Promise((resolve) => entry.file(resolve, () => resolve(null)));
+    const readAll = async (dirEntry) => {
+      const reader = dirEntry.createReader();
+      const all = [];
+      for (;;) { // readEntries 每次最多返回约 100 个，要读到空为止
+        const batch = await new Promise((resolve) => reader.readEntries(resolve, () => resolve([])));
+        if (!batch.length) return all;
+        all.push(...batch);
+      }
+    };
+    const visit = async (entry, prefix) => {
+      if (entry.isFile) {
+        const f = await fileOf(entry);
+        if (f) { out.push({ file: f, path: prefix + entry.name }); if (out.length % 200 === 0) onProgress(out.length); }
+      } else if (entry.isDirectory) {
+        const kids = await readAll(entry);
+        if (!kids.length) out.push({ file: null, path: `${prefix}${entry.name}/` }); // 空文件夹也建出来
+        for (const k of kids) await visit(k, `${prefix}${entry.name}/`);
+      }
+    };
+    for (const e of entries) await visit(e, '');
+    return out;
+  }
+
+  // 拖进来的东西：散文件走原来的流程，每个顶层文件夹合成一个文件夹任务。
+  async function enqueueDropped(entries) {
+    if (!can('write')) return toast('没有上传权限', 'error');
+    const target = { ...uploadDir() };
+    let t = null;
+    const scanning = setTimeout(() => { t = toast('正在读取文件夹…', 'info', 60000); }, 400);
+    let list;
+    try {
+      list = await walkEntries(entries, (n) => { const sp = t && t.querySelector('span'); if (sp) sp.textContent = `正在读取文件夹… 已找到 ${n} 个文件`; });
+    } finally {
+      clearTimeout(scanning);
+      if (t) t.remove();
+    }
+    enqueueTree(list, target);
+  }
+  function enqueueTree(list, target) {
+    const loose = [];
+    const groups = new Map();
+    for (const it of list) {
+      const i = it.path.indexOf('/');
+      if (i < 0) { if (it.file) loose.push(it.file); continue; }
+      const top = it.path.slice(0, i);
+      if (!groups.has(top)) groups.set(top, []);
+      groups.get(top).push(it);
+    }
+    if (loose.length) enqueueUploads(loose, { dir: target });
+    for (const [name, items] of groups) startFolderUpload(name, items, target);
+  }
+
+  function startFolderUpload(name, items, target) {
+    const files = [];
+    let skippedEmpty = 0;
+    let skippedJunk = 0;
+    const dirPaths = new Set([name]);
+    for (const it of items) {
+      const parts = it.path.split('/').filter(Boolean);
+      const isDir = !it.file;
+      for (let k = 1; k < (isDir ? parts.length + 1 : parts.length); k++) dirPaths.add(parts.slice(0, k).join('/'));
+      if (isDir) continue;
+      if (JUNK.test(it.file.name)) { skippedJunk++; continue; }
+      if (it.file.size === 0) { skippedEmpty++; continue; } // 联通云盘拒收空文件
+      files.push({ file: it.file, dirPath: parts.slice(0, -1).join('/') });
+    }
+    const totalBytes = files.reduce((a, f) => a + f.file.size, 0);
+    const g = {
+      name, target, files, totalBytes, tasks: [], dirs: new Map(), dirPaths, dirTotal: dirPaths.size, dirDone: 0,
+      doneFiles: 0, doneBytes: 0, startBytes: 0, failed: new Set(), cancelled: false, finished: false, started: Date.now(),
+      skipped: { empty: skippedEmpty, junk: skippedJunk }, hist: [],
+    };
+    // 卡片
+    g.pct = h('span', { class: 'up-pct' });
+    g.sub = h('div', { class: 'up-sub', text: `${files.length} 个文件 · ${formatSize(totalBytes)} → ${target.name}` });
+    g.status = h('div', { class: 'up-status', text: '正在创建文件夹…' });
+    g.actions = h('div', { class: 'up-actions' });
+    g.bar = h('div', { class: 'up-bar-fill' });
+    g.flow = makeFlow();
+    g.legend = h('div', { class: 'up-legend' });
+    g.failBox = h('div', { class: 'up-fails', hidden: true });
+    g.el = h('div', { class: 'up-item group waiting' },
+      h('div', { class: 'up-top' },
+        h('img', { src: '/icons/folder.svg', alt: '' }),
+        h('div', { class: 'up-info' }, h('div', { class: 'up-name', text: name, title: name }), g.sub),
+        g.pct, g.actions),
+      g.flow.el, g.legend,
+      h('div', { class: 'up-bar' }, g.bar),
+      g.status, g.failBox);
+    g.actions.append(iconBtn('x', '全部取消', () => cancelGroup(g), 'small'));
+    $('uploadList').prepend(g.el);
+    openPanel();
+    g.ticker = setInterval(() => renderGroup(g), 1000);
+    prepareGroup(g).catch((e) => {
+      if (g.cancelled) return;
+      finishGroup(g, `创建文件夹失败：${e.message || e}`);
+    });
+  }
+
+  // 按层级逐级建目录（同一层并行几个），建好后把文件放进上传队列。
+  async function prepareGroup(g) {
+    const byDepth = new Map();
+    for (const p of g.dirPaths) {
+      const d = p.split('/').length;
+      if (!byDepth.has(d)) byDepth.set(d, []);
+      byDepth.get(d).push(p);
+    }
+    g.dirTotal = [...byDepth.values()].reduce((a, v) => a + v.length, 0);
+    g.el.className = 'up-item group uploading';
+    for (const d of [...byDepth.keys()].sort((a, b) => a - b)) {
+      const paths = byDepth.get(d);
+      for (let k = 0; k < paths.length; k += 4) {
+        await Promise.all(paths.slice(k, k + 4).map(async (p) => {
+          if (g.cancelled) return;
+          const i = p.lastIndexOf('/');
+          const parent = i < 0 ? g.target : g.dirs.get(p.slice(0, i));
+          const res = await api('POST', '/api/mkdir', { parent: refOf(parent), name: p.slice(i + 1), ensure: true });
+          g.dirs.set(p, { ...refOf(res.folder), name: res.folder.name });
+          g.dirDone++;
+          renderGroup(g);
+        }));
+        if (g.cancelled) return;
+      }
+      if (d === 1 && view === 'files' && currentDir() && currentDir().id === g.target.id) load(state.page); // 顶层文件夹出现在列表里
+    }
+    if (!g.files.length) return finishGroup(g);
+    for (const f of g.files) {
+      const task = { file: f.file, dir: g.dirs.get(f.dirPath), group: g, fp: null, xhrs: new Set(), cancelled: false, failed: false, done: false, live: null };
+      buildMemberUi(task);
+      g.tasks.push(task);
+      uploads.queue.push(task);
+    }
+    renderGroup(g);
+    pumpUploads();
+  }
+
+  function groupNumbers(g) {
+    let bytes = g.doneBytes;
+    let rate = 0;
+    let fast = 0;
+    let std = 0;
+    let fastOn = false;
+    let relayKnown = false;
+    const now = [];
+    for (const t of g.tasks) {
+      if (t.done || t.cancelled || !uploads.activeTasks.has(t)) continue;
+      if (t.live) { bytes += t.live.bytes; rate += t.live.rate; }
+      const st = t.flow.state;
+      if (st) { fast += st.fastBps || 0; std += st.stdBps || 0; fastOn = fastOn || st.fastOn; relayKnown = relayKnown || !/未启用/.test(st.fastLabelText || ''); }
+      now.push(t.file.name);
+    }
+    return { bytes, rate, fast, std, fastOn, relayKnown, now };
+  }
+
+  function renderGroup(g) {
+    if (g.finished) return;
+    if (g.dirDone < g.dirTotal && !g.tasks.length) {
+      g.status.textContent = `正在创建文件夹 ${g.dirDone}/${g.dirTotal}…`;
+      return;
+    }
+    const n = groupNumbers(g);
+    const pct = g.totalBytes ? Math.min(99, (n.bytes / g.totalBytes) * 100) : 0;
+    const secs = (Date.now() - g.started) / 1000;
+    g.bar.style.width = `${pct.toFixed(1)}%`;
+    g.pct.textContent = `${pct.toFixed(0)}%`;
+    g.sub.textContent = `${g.doneFiles}/${g.files.length} 个文件 · ${formatSize(n.bytes)} / ${formatSize(g.totalBytes)}${n.rate > 0 ? ` · ${formatRate(n.rate)} · 剩余 ${formatDuration((g.totalBytes - n.bytes) / n.rate)}` : ''}`;
+    if (n.now.length) {
+      g.flow.start();
+      g.flow.update({
+        fastOn: n.fastOn,
+        fastLabelText: !relay.configured ? '高速通道 · 未启用' : n.fastOn ? '高速通道' : '高速通道 · 暂停',
+        fastBps: n.fast, fastText: n.fastOn && secs >= 1 ? formatRate(n.fast) : '',
+        stdBps: n.std, stdText: secs >= 1 ? formatRate(n.std) : '',
+      });
+    } else g.flow.stop();
+    g.legend.replaceChildren(n.now.length
+      ? h('span', { class: 'muted up-now', text: `正在传 ${n.now.length} 个：${n.now.slice(0, 3).join('、')}${n.now.length > 3 ? ' 等' : ''}` })
+      : h('span', { class: 'muted', text: g.failed.size ? '' : '排队中…' }));
+    g.status.textContent = '';
+    renderFails(g);
+  }
+
+  function renderFails(g) {
+    if (!g.failed.size) { g.failBox.hidden = true; return; }
+    const names = [...g.failed].map((t) => `${t.file.name}：${t.err || '上传失败'}`);
+    const retry = h('button', { class: 'small primary' }, icon('refresh'), '全部重试');
+    retry.onclick = () => retryGroup(g);
+    g.failBox.hidden = false;
+    g.failBox.replaceChildren(
+      h('div', { class: 'fail-head' }, h('span', { text: `${g.failed.size} 个文件没传上` }), retry),
+      h('ul', null, ...names.slice(0, 50).map((t) => h('li', { text: t, title: t }))));
+  }
+
+  function groupTaskSettled(task) {
+    const g = task.group;
+    if (g.finished) return;
+    if (task.done) { g.doneFiles++; g.doneBytes += task.file.size; g.failed.delete(task); }
+    const pending = g.tasks.some((t) => !t.done && !t.cancelled && !g.failed.has(t));
+    if (!pending) finishGroup(g); else renderGroup(g);
+  }
+
+  function finishGroup(g, error) {
+    clearInterval(g.ticker);
+    g.flow.stop();
+    g.finished = true;
+    const took = (Date.now() - g.started) / 1000;
+    const skipped = [g.skipped.empty ? `跳过 ${g.skipped.empty} 个空文件` : '', g.skipped.junk ? `忽略 ${g.skipped.junk} 个系统文件` : ''].filter(Boolean).join('，');
+    g.legend.replaceChildren();
+    g.pct.textContent = '';
+    if (error || g.failed.size) {
+      g.el.className = 'up-item group error';
+      g.status.textContent = error || `已完成 ${g.doneFiles}/${g.files.length} 个文件${skipped ? `；${skipped}` : ''}`;
+      g.sub.textContent = `${g.files.length} 个文件 · ${formatSize(g.totalBytes)} → ${g.target.name}`;
+      renderFails(g);
+    } else if (g.cancelled) {
+      g.el.className = 'up-item group error cancelled';
+      g.status.textContent = `已取消（已完成 ${g.doneFiles}/${g.files.length} 个文件）`;
+    } else {
+      g.el.className = 'up-item group done';
+      g.bar.style.width = '100%';
+      g.sub.textContent = `${g.files.length} 个文件 · ${formatSize(g.totalBytes)} → ${g.target.name}`;
+      const sent = g.totalBytes - g.startBytes;
+      g.status.textContent = `已完成 · 用时 ${formatDuration(took)}${sent ? ` · 平均 ${formatRate(sent / Math.max(1, took))}` : ''}${skipped ? ` · ${skipped}` : ''}`;
+      g.failBox.hidden = true;
+    }
+    g.actions.replaceChildren(dismissBtn(g.el));
+    if (view === 'files' && currentDir() && [g.target.id, ...[...g.dirs.values()].map((d) => d.id)].includes(currentDir().id)) load(state.page);
+    updateSummary();
+  }
+
+  function retryGroup(g) {
+    const again = [...g.failed];
+    g.failed.clear();
+    g.finished = false;
+    g.started = Date.now();
+    g.doneBytes = g.tasks.filter((t) => t.done).reduce((a, t) => a + t.file.size, 0);
+    g.startBytes = g.doneBytes;
+    g.el.className = 'up-item group uploading';
+    g.actions.replaceChildren(iconBtn('x', '全部取消', () => cancelGroup(g), 'small'));
+    clearInterval(g.ticker);
+    g.ticker = setInterval(() => renderGroup(g), 1000);
+    for (const t of again) {
+      Object.assign(t, { cancelled: false, failed: false, done: false, xhrs: new Set(), err: '' });
+      uploads.queue.push(t);
+    }
+    renderGroup(g);
+    pumpUploads();
+  }
+
+  function cancelGroup(g) {
+    g.cancelled = true;
+    for (const t of g.tasks) {
+      if (t.done) continue;
+      t.cancelled = true;
+      for (const x of t.xhrs) x.abort();
+      if (t.fp) resumeStore.del(t.fp);
+    }
+    uploads.queue = uploads.queue.filter((t) => t.group !== g);
+    finishGroup(g);
+  }
+
+  // 「上传文件夹」按钮：webkitRelativePath 形如「相册/2024/a.jpg」
+  function enqueueFolderInput(fileList) {
+    const list = Array.from(fileList || []).map((f) => ({ file: f, path: f.webkitRelativePath || f.name }));
+    if (list.length) enqueueTree(list, { ...uploadDir() });
+  }
+
   // 上传中断（非主动取消）：保留进度，给出「继续」按钮。
   function interruptTask(task, err) {
+    if (task.group) { // 文件夹里的文件：记到文件夹卡片的失败列表，可一键重试
+      task.err = (err && err.message) || '上传失败';
+      task.live = null;
+      if (task.fp) resumeStore.del(task.fp);
+      task.group.failed.add(task);
+      groupTaskSettled(task);
+      return;
+    }
     const rec = task.fp ? resumeStore.get(task.fp) : null;
     const progress = rec ? `，已完成 ${rec.done.length}/${rec.totalPart} 片` : '';
     setTask(task, `已中断：${(err && err.message) || '上传失败'}${progress}`, 'error');
@@ -1403,7 +1706,8 @@
     document.querySelectorAll('.up-item.pending').forEach((el) => el.remove());
     const active = new Set();
     for (const t of uploads.queue) if (t.fp) active.add(t.fp);
-    const pending = resumeStore.forUser(state.user.id).filter(([fp]) => !active.has(fp) && !uploads.running.has(fp));
+    // 文件夹里的文件不逐个列出：重新拖入同一个文件夹会自动复用目录并从断点继续
+    const pending = resumeStore.forUser(state.user.id).filter(([fp, r]) => !r.group && !active.has(fp) && !uploads.running.has(fp));
     if (!pending.length) return updateSummary();
     for (const [fp, rec] of pending) {
       const pick = h('button', { class: 'small primary' }, icon('upload'), '选择文件继续');
@@ -1440,6 +1744,10 @@
 
   function setTask(task, text, phase) {
     task.status.textContent = text;
+    if (task.group) {
+      if (phase === 'done') { task.done = true; groupTaskSettled(task); }
+      return;
+    }
     if (phase) {
       task.el.className = `up-item ${phase}`;
       if (phase === 'uploading') task.flow.start(); else task.flow.stop();
@@ -1464,7 +1772,7 @@
     let title = '传输列表';
     let sub = items ? `共 ${items} 项` : '暂无上传任务';
     if (n) {
-      title = `正在上传 ${n} 项`;
+      title = `正在上传 ${n} 个文件`;
       sub = rate > 0 ? `${formatRate(rate)} · 剩余 ${formatDuration((size - bytes) / rate)}` : '准备中…';
     } else if (errors) {
       title = `${errors} 项未完成`;
@@ -1488,7 +1796,9 @@
 
   function pumpUploads() {
     updateSummary();
-    while (uploads.active < uploads.max && uploads.queue.length) {
+    // 小文件主要耗在每个文件的固定开销上（建会话、合并），多开几个并行；中转分片总数另有上限
+    const limitFor = (t) => (!t ? uploads.max : t.file.size <= 1024 * 1024 ? 8 : t.file.size <= 8 * 1024 * 1024 ? 6 : uploads.max);
+    while (uploads.queue.length && uploads.active < limitFor(uploads.queue[0])) {
       const task = uploads.queue.shift();
       if (task.cancelled) continue;
       uploads.active++;
@@ -1549,7 +1859,7 @@
     let rec = resumeStore.get(task.fp);
     if (!rec) {
       const created = await api('POST', '/api/upload/init', { dir: refOf(dir), fileName: file.name, fileSize: file.size, contentType: file.type || 'application/octet-stream' });
-      rec = { uid: state.user.id, session: created.session, partSize: created.partSize, totalPart: created.totalPart, relay: created.relay || null, done: [], name: file.name, size: file.size, dirId: dir.id, dirName: dir.name, created: Date.now() };
+      rec = { uid: state.user.id, session: created.session, partSize: created.partSize, totalPart: created.totalPart, relay: created.relay || null, done: [], name: file.name, size: file.size, dirId: dir.id, dirName: dir.name, created: Date.now(), ...(task.group ? { group: task.group.name } : {}) };
       resumeStore.put(task.fp, rec);
     }
     const init = rec;
@@ -1869,6 +2179,9 @@
   const pickFiles = () => $('fileInput').click();
   for (const id of ['uploadBtn', 'homeUploadBtn', 'qUpload', 'tabUpload']) $(id).onclick = pickFiles;
   $('fileInput').onchange = () => { const files = $('fileInput').files; enqueueUploads(files); $('fileInput').value = ''; };
+  $('folderInput').onchange = () => { enqueueFolderInput($('folderInput').files); $('folderInput').value = ''; };
+  for (const id of ['folderUploadBtn', 'homeFolderBtn']) $(id).onclick = () => $('folderInput').click();
+  if (!('webkitdirectory' in document.createElement('input')) || matchMedia('(pointer: coarse)').matches) document.documentElement.classList.add('no-dir-upload');
   $('homeMkdirBtn').onclick = () => mkdirIn(state.root);
   for (const id of ['transferBtn', 'qTransfer', 'tabTransfer']) $(id).onclick = togglePanel;
   $('uploadClose').onclick = closePanel;
@@ -1893,7 +2206,10 @@
     e.preventDefault();
     dragDepth = 0;
     $('dropHint').hidden = true;
-    if (state.user && !$('appView').hidden && !modalStack.length) enqueueUploads(e.dataTransfer.files);
+    if (!state.user || $('appView').hidden || modalStack.length) return;
+    const entries = entriesOf(e.dataTransfer);
+    if (entries && entries.some((en) => en.isDirectory)) enqueueDropped(entries);
+    else enqueueUploads(e.dataTransfer.files);
   });
   document.addEventListener('paste', (e) => {
     if (!state.user || $('appView').hidden || modalStack.length || !e.clipboardData) return;

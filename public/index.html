@@ -110,6 +110,7 @@
         </div>
         <div class="hello-actions">
           <button class="primary" id="homeUploadBtn" data-perm="write"><i data-icon="upload"></i>上传文件</button>
+          <button id="homeFolderBtn" class="dir-upload" data-perm="write"><i data-icon="folderUp"></i>上传文件夹</button>
           <button id="homeMkdirBtn" data-perm="write"><i data-icon="folderPlus"></i>新建文件夹</button>
         </div>
       </div>
@@ -179,7 +180,8 @@
             </div>
             <button class="icon-btn" id="reloadBtn" title="刷新" aria-label="刷新"><i data-icon="refresh"></i></button>
             <button id="mkdirBtn" data-perm="write"><i data-icon="folderPlus"></i><span>新建文件夹</span></button>
-            <button id="uploadBtn" class="primary" data-perm="write" title="也可拖放文件到页面或 Ctrl+V 粘贴上传"><i data-icon="upload"></i><span>上传</span></button>
+            <button id="folderUploadBtn" class="dir-upload" data-perm="write" title="上传整个文件夹（也可直接拖进页面）"><i data-icon="folderUp"></i><span>上传文件夹</span></button>
+            <button id="uploadBtn" class="primary" data-perm="write" title="也可拖放文件或文件夹到页面，或 Ctrl+V 粘贴上传"><i data-icon="upload"></i><span>上传</span></button>
           </div>
           <div class="bulk-bar" id="bulkBar" hidden>
             <button class="icon-btn" id="bulkClear" title="取消选择" aria-label="取消选择"><i data-icon="x"></i></button>
@@ -249,8 +251,9 @@
   <div id="uploadList" class="xfer-list"></div>
 </div>
 <button id="xferPill" class="xfer-pill" hidden aria-label="展开传输列表"><span class="pill-ring" id="pillRing"></span><span id="pillText"></span></button>
-<div id="dropHint" class="drop-hint" hidden><div class="drop-box"><i data-icon="upload"></i><b>松开即可上传</b><small id="dropTarget"></small></div></div>
+<div id="dropHint" class="drop-hint" hidden><div class="drop-box"><i data-icon="upload"></i><b>松开即可上传</b><small>支持多个文件和整个文件夹</small><small id="dropTarget"></small></div></div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
 <input id="fileInput" type="file" multiple hidden>
+<input id="folderInput" type="file" webkitdirectory multiple hidden>
 </body>
 </html>

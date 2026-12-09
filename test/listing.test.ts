@@ -78,3 +78,24 @@ describe("列根目录后打开子文件夹", () => {
     assert.ok(data.items.some((i: any) => i.name === "plan.txt"));
   });
 });
+
+describe("上传整个文件夹：mkdir ensure", () => {
+  it("没有就新建、有就复用同名文件夹，返回可直接使用的 cap；逐级建出多层目录", async () => {
+    const root = (await body(await admin.get("/api/me"))).root;
+    const r1 = await body(await admin.post("/api/mkdir", { parent: ref(root), name: "拖入的相册", ensure: true }));
+    assert.equal(r1.created, true);
+    assert.equal(r1.folder.name, "拖入的相册");
+    assert.ok(r1.folder.cap);
+    const r2 = await body(await admin.post("/api/mkdir", { parent: ref(root), name: "拖入的相册", ensure: true }));
+    assert.equal(r2.created, false);
+    assert.equal(r2.folder.id, r1.folder.id); // 不会出现两个同名文件夹
+    const sub = await body(await admin.post("/api/mkdir", { parent: ref(r2.folder), name: "2026", ensure: true }));
+    assert.equal(sub.created, true);
+    const inside = await body(await admin.get(`/api/list?${browserQs(r1.folder, { page: "0", pageSize: "50" })}`));
+    assert.deepEqual(inside.items.map((i: any) => i.name), ["2026"]);
+    const init = await admin.post("/api/upload/init", { dir: ref(sub.folder), fileName: "a.jpg", fileSize: 10, contentType: "image/jpeg" });
+    assert.equal(init.status, 200); // 返回的 cap 可直接用来上传
+    const plain = await body(await admin.post("/api/mkdir", { parent: ref(root), name: "普通新建" }));
+    assert.deepEqual(plain, { ok: true }); // 不带 ensure 时行为不变
+  });
+});

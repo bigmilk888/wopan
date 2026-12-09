@@ -54,9 +54,35 @@ export function registerFileRoutes(router: Router): void {
     const body = await readJson(ctx.request);
     const parent = await openCap(a, body.parent, 0);
     const name = validName(body.name, "文件夹名称");
-    await a.wopan.mkdir(parent.id, name);
-    auditUser(a, "mkdir", `${parent.id}/${name}`);
-    return json({ ok: true });
+    if (body.ensure !== true) {
+      await a.wopan.mkdir(parent.id, name);
+      auditUser(a, "mkdir", `${parent.id}/${name}`);
+      return json({ ok: true });
+    }
+    // ensure：上传整个文件夹时用。已有同名文件夹就复用，没有才新建；返回文件夹引用（含 cap）供后续上传。
+    const findChild = async () => {
+      for (let page = 0; page < 50; page++) {
+        const items = await a.wopan.list(parent.id, page, 200);
+        const hit = items.find((it) => it.type === 0 && it.name === name);
+        if (hit || items.length < 200) return hit ?? null;
+      }
+      return null;
+    };
+    let folder = await findChild();
+    let created = false;
+    if (!folder) {
+      await a.wopan.mkdir(parent.id, name);
+      created = true;
+      auditUser(a, "mkdir", `${parent.id}/${name}`);
+      folder = await findChild();
+      if (!folder) { await new Promise((r) => setTimeout(r, 800)); folder = await findChild(); }
+      if (!folder) throw new HttpError(502, "文件夹已创建，但云盘暂时查不到，请稍后重试", "mkdir_lookup");
+    }
+    const rule = a.acl.entries.find((e) => e.folderId === folder.id);
+    if (!canEnterFolder(a.user, rule)) throw new HttpError(403, `已有同名文件夹「${name}」且你无权访问`, "forbidden");
+    await rememberFolderParents(ctx.env, [{ id: folder.id, parentId: parent.id }]);
+    const ref: ItemRef = { id: folder.id, fid: folder.fid, type: 0, parentId: parent.id };
+    return json({ ok: true, created, folder: { ...folder, parent: parent.id, cap: await issueCap(a.caps, ref), restricted: !!rule } });
   });
 
   router.on("POST", "/api/rename", async (ctx) => {

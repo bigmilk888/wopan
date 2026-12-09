@@ -112,6 +112,7 @@ npm run deploy                            # 先 typecheck + 测试，再 wrangle
 | POST | `/api/me/password` · `/api/me/logout-all` | 登录 | 修改密码 · 退出所有设备 |
 | GET | `/api/list?id&fid&cap&page&pageSize` | read | 列目录（子项带 cap） |
 | POST | `/api/mkdir` · `/api/rename` · `/api/delete` · `/api/move` · `/api/copy` | write | 文件管理 |
+| POST | `/api/mkdir` + `ensure: true` | write | 上传文件夹用：已有同名文件夹就复用，没有才新建，返回文件夹引用（含 cap） |
 | POST | `/api/upload/init` → `/api/upload/part?part=N` | write | 分片上传（请求头 `X-Upload-Session`，请求体为分片字节） |
 | PUT | `/api/upload?id&fid&cap&name` | write | 流式上传（需要 Content-Length） |
 | GET | `/api/file/view` · `/api/file/download[?mode=proxy]` | read | 沙箱预览 · 302 直链/代理下载 |
