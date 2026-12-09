@@ -45,8 +45,9 @@ BED_LINK_TTL_DAYS = "30"
 # Placement measured on 2026-12-10 (64MB, 8 parallel 8MB parts to tjupload.pan.wo.cn):
 #   default / SJC: 26–28 s per part   targeted hostname: stayed local-SJC
 #   region aws:ap-east-1 (HKG): 69–79 s   region aws:ap-northeast-1 (NRT): 58–72 s
-# In that test the Asian PoPs reached China Unicom worse than SJC; set to HKG at the owner's
-# request for further real-world testing. Use mode = "off" to go back to the default.
+# The Asian PoPs reached China Unicom worse than US West. mode = "off" would run the Worker at the
+# visitor's ingress PoP (for users in China often AMS/FRA), so pin it to US West (N. California, next to SJC).
+# Uploads go mainly through the relay (relay/); downloads use 联通 direct links.
 [placement]
 mode = "targeted"
-region = "aws:ap-east-1"
+region = "aws:us-west-1"
