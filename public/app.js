@@ -1005,10 +1005,10 @@
     }
     return { files, dirs };
   }
-  async function fetchFile(it, signal) {
+  async function fetchFile(url, signal) {
     for (let attempt = 0; ; attempt++) {
       try {
-        const res = await fetch(`/api/file/download?${qs(it, { name: it.name, mode: 'proxy' })}`, { signal, credentials: 'same-origin' });
+        const res = await fetch(url, { signal, credentials: 'same-origin' });
         if (!res.ok || !res.body) {
           let msg = `HTTP ${res.status}`;
           try { msg = (await res.json()).error || msg; } catch (_) { /* ignore */ }
@@ -1063,6 +1063,17 @@
     if (!items.length) return;
     if (items.length === 1 && items[0].type === 1) return download(items[0]);
     const title = items.length === 1 ? items[0].name : `${items[0].name} 等 ${items.length} 项`;
+    return bulkDownload({
+      title,
+      collect: async (onProgress) => {
+        const { files, dirs } = await collectDownload(items, onProgress);
+        return { dirs, files: files.map((f) => ({ path: f.path, size: Number(f.item.size) || 0, url: `/api/file/download?${qs(f.item, { name: f.item.name, mode: 'proxy' })}` })) };
+      },
+    });
+  }
+
+  // 通用批量下载：collect(onProgress) 返回 { files: [{ path, size, url }], dirs: ['a/', 'a/b/'] }，url 必须同源（经服务器转发）。
+  async function bulkDownload({ title, collect }) {
     const usePicker = typeof window.showDirectoryPicker === 'function';
     let target = null;
     if (usePicker) {
@@ -1084,9 +1095,9 @@
     const m = modal({ title: `下载：${title}`, cls: 'dl-modal', body: h('div', null, line1, h('div', { class: 'up-bar' }, fill), line2, fails), foot: [cancelBtn] });
     m.onClose(() => { if (!finished) ctl.abort(); });
     try {
-      const { files, dirs } = await collectDownload(items, (n) => { line1.textContent = `正在读取文件列表…已找到 ${n} 个文件`; });
+      const { files, dirs } = await collect((n) => { line1.textContent = `正在读取文件列表…已找到 ${n} 个文件`; });
       if (ctl.signal.aborted) return;
-      const total = files.reduce((n, f) => n + (Number(f.item.size) || 0), 0);
+      const total = files.reduce((n, f) => n + (Number(f.size) || 0), 0);
       if (!files.length) throw new Error('文件夹是空的，没有可下载的文件');
       if (!usePicker && total > ZIP_MAX_BYTES) {
         throw new Error(`共 ${formatSize(total)}，超过了这个浏览器能打包的 1 GB。请用电脑版 Chrome 或 Edge 下载（可直接存成文件夹，不限大小），或进入文件夹逐个下载。`);
@@ -1120,7 +1131,7 @@
       else for (const d of dirs) zipEntries.push({ path: d, dir: true, size: 0 });
       let next = 0;
       const one = async (f) => {
-        const size = Number(f.item.size) || 0;
+        const size = Number(f.size) || 0;
         const slash = f.path.lastIndexOf('/');
         const base = f.path.slice(slash + 1);
         if (usePicker) {
@@ -1129,7 +1140,7 @@
             const old = await (await dir.getFileHandle(base)).getFile();
             if (old.size === size) { bytes += size; skipped++; return; } // 已下过（断点续下）
           } catch (_) { /* 不存在 */ }
-          const res = await fetchFile(f.item, ctl.signal);
+          const res = await fetchFile(f.url, ctl.signal);
           const out = await (await dir.getFileHandle(base, { create: true })).createWritable();
           let got = 0;
           try {
@@ -1148,7 +1159,7 @@
             throw e;
           }
         } else {
-          const res = await fetchFile(f.item, ctl.signal);
+          const res = await fetchFile(f.url, ctl.signal);
           const reader = res.body.getReader();
           const chunks = [];
           let crc = 0;
@@ -2699,6 +2710,88 @@
 
   $('storageReload').onclick = () => { loadStats(true); toast('已刷新'); };
 
+  // 复制文本；剪贴板不可用（如异步取完链接后失去用户手势）时弹出文本框让用户手动复制
+  async function copyText(text, title = '复制') {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('已复制');
+    } catch (_) {
+      const ta = h('textarea', { class: 'copy-area', readonly: true, value: text });
+      modal({ title, body: [h('p', { class: 'muted', text: '浏览器不允许自动复制，请全选后手动复制：' }), ta], foot: [h('button', { class: 'primary', text: '关闭', onclick: () => modalStack[modalStack.length - 1].close() })] });
+      setTimeout(() => { ta.focus(); ta.select(); }, 0);
+    }
+  }
+
+  const SHARE_LIST_MAX = 5000;
+  // 分享里是文件夹或多个文件：逐级列出全部文件，每个文件可复制直链 / 下载，也可全部下载。
+  async function renderShareList(d, out) {
+    const status = h('div', { class: 'muted', text: '正在读取分享里的文件…' });
+    out.append(h('div', { class: 'section-title', text: d.name }), status);
+    const files = [];
+    const dirs = [];
+    let truncated = false;
+    const walk = async (items, prefix) => {
+      for (const it of items) {
+        if (files.length >= SHARE_LIST_MAX) { truncated = true; return; }
+        if (it.type === 0) {
+          const path = `${prefix}${safeName(it.name)}/`;
+          dirs.push(path);
+          const r = await api('GET', `/api/resolve/dir?s=${encodeURIComponent(d.share)}&id=${encodeURIComponent(it.id)}`);
+          await walk(r.items || [], path);
+        } else {
+          files.push({ path: prefix + safeName(it.name), size: Number(it.size) || 0, t: it.t });
+          if (files.length % 50 === 0) status.textContent = `正在读取分享里的文件…已找到 ${files.length} 个`;
+        }
+      }
+    };
+    try { await walk(d.items, ''); } catch (e) {
+      status.className = 'error-text';
+      status.textContent = `读取文件列表失败：${e.message}`;
+      return;
+    }
+    const total = files.reduce((n, f) => n + f.size, 0);
+    status.textContent = `共 ${files.length} 个文件 · ${formatSize(total)}${truncated ? `（只列出了前 ${SHARE_LIST_MAX} 个）` : ''} · 链接 2 小时内有效，过期请重新解析`;
+    if (!files.length) return;
+    const fileUrl = (f, mode) => `/api/resolve/file?t=${encodeURIComponent(f.t)}${mode ? `&mode=${mode}` : ''}`;
+    const copyOne = async (f) => {
+      try { await copyText((await api('GET', fileUrl(f, 'link'))).url, `直链：${f.path}`); } catch (e) { fail(e); }
+    };
+    const copyAll = async (btn) => {
+      btn.disabled = true;
+      try {
+        const lines = [];
+        for (let i = 0; i < files.length; i += 100) {
+          const part = files.slice(i, i + 100);
+          const r = await api('POST', '/api/resolve/links', { ts: part.map((f) => f.t) });
+          part.forEach((f, k) => { if (r.links[k]) lines.push(`${f.path}\t${r.links[k]}`); });
+          btn.textContent = `正在获取 ${Math.min(i + 100, files.length)}/${files.length}…`;
+        }
+        await copyText(lines.join('\n'), `全部直链（${lines.length} 个）`);
+      } catch (e) { fail(e); } finally {
+        btn.disabled = false;
+        btn.replaceChildren(icon('copy'), '复制全部直链');
+      }
+    };
+    const list = h('div', { class: 'share-list' });
+    const row = (f) => h('div', { class: 'share-row' },
+      h('div', { class: 'share-name' }, h('span', { text: f.path, title: f.path }), h('small', { class: 'muted', text: formatSize(f.size) })),
+      iconBtn('copy', '复制直链', () => copyOne(f), 'small'),
+      h('a', { class: 'icon-btn small', href: fileUrl(f), rel: 'noreferrer', title: '下载', 'aria-label': '下载' }, icon('download')));
+    const SHOW = 200;
+    list.append(...files.slice(0, SHOW).map(row));
+    if (files.length > SHOW) {
+      const more = h('button', { class: 'small', text: `显示全部 ${files.length} 个`, onclick: () => { more.remove(); list.append(...files.slice(SHOW).map(row)); } });
+      list.append(more);
+    }
+    const allBtn = h('button', { class: 'small primary', onclick: () => bulkDownload({
+      title: d.name,
+      collect: async () => ({ dirs, files: files.map((f) => ({ path: f.path, size: f.size, url: fileUrl(f, 'proxy') })) }),
+    }) }, icon('download'), '全部下载');
+    const copyBtn = h('button', { class: 'small' }, icon('copy'), '复制全部直链');
+    copyBtn.onclick = () => copyAll(copyBtn);
+    out.append(h('div', { class: 'share-actions' }, allBtn, copyBtn), list);
+  }
+
   function openResolve() {
     const url = h('textarea', { placeholder: '粘贴沃盘分享链接，例如 https://pan.wo.cn/s/XXXX 提取码：ab12', maxlength: 2048 });
     const code = h('input', { placeholder: '提取码（链接中已包含可不填）', maxlength: 16 });
@@ -2709,7 +2802,8 @@
       out.replaceChildren();
       try {
         const d = await api('POST', '/api/resolve', { url: url.value, code: code.value });
-        out.append(h('div', { class: 'section-title', text: `${d.name}${d.packed ? '（打包下载）' : ''}` }), copyRow(d.url));
+        if (d.multi) await renderShareList(d, out);
+        else out.append(h('div', { class: 'section-title', text: d.name }), copyRow(d.url));
       } catch (e) {
         out.append(h('div', { class: 'error-text', text: e.message }));
       } finally { btn.disabled = false; }

@@ -60,7 +60,30 @@ export class MockWopan {
   spurious9999 = 0;
   /** 刷新令牌接口一律拒绝（真实环境见过 8005「登录失败！」）。 */
   refreshRejects = false;
+  /** shareId -> top-level node ids of that share */
+  shares = new Map<string, string[]>();
   private seq = 1000;
+
+  /** Registers a share of the given nodes and returns its shareId (share code is always ab12). */
+  addShare(ids: string[]): string {
+    const shareId = `mockshare${this.seq++}`;
+    this.shares.set(shareId, ids);
+    return shareId;
+  }
+
+  /** Adds a node directly (test setup). */
+  addNode(parent: string, name: string, content: Buffer | null): string {
+    const id = `${content ? "f" : "d"}${this.seq++}`;
+    this.nodes.set(id, { id, fid: content ? `F${id}` : id, name, type: content ? 1 : 0, parent, content: content ?? Buffer.alloc(0), createTime: "2026-12-08 12:00:00" });
+    return id;
+  }
+
+  private inShare(shareId: string, nodeId: string): boolean {
+    const top = this.shares.get(shareId);
+    if (!top) return false;
+    for (let n = this.nodes.get(nodeId), i = 0; n && i < 50; n = this.nodes.get(n.parent), i++) if (top.includes(n.id)) return true;
+    return false;
+  }
 
   constructor(initialAccess = newToken("acc"), initialRefresh = newToken("ref")) {
     this.state = {
@@ -241,11 +264,6 @@ export class MockWopan {
       return res.writeHead(200, { "Content-Type": type, "Content-Length": node.content.length, "Accept-Ranges": "bytes", "Set-Cookie": "upstream=leak", "X-Upstream-Secret": "leak" }).end(node.content);
     }
 
-    if (path === "/pack") {
-      const ids = url.searchParams.get("ids") || "";
-      return res.writeHead(200, { "Content-Type": "application/octet-stream" }).end(`PK-mock-zip:${ids}`);
-    }
-
     res.writeHead(404).end("not found");
   }
 
@@ -292,12 +310,19 @@ export class MockWopan {
       }
       case "ShareFile":
         return this.ok(res, { shareUrl: "https://pan.wo.cn/s/mockShare", shareCode: "ab12" }, aes);
-      case "ShareFileDetail":
-        return this.ok(res, { files: [{ fid: "Ff_hello", name: "hello.txt", type: 1 }] }, aes);
+      case "ShareFileDetail": {
+        const top = this.shares.get(p.shareId);
+        if (!top) return this.ok(res, { files: [{ fid: "Ff_hello", name: "hello.txt", type: 1 }] }, aes);
+        if (p.shareCode !== "ab12") return this.rspFail(res, "130023", "提取码错误");
+        // 真实接口返回数组，字段是 fileName / fileSize
+        return this.ok(res, top.map((id) => this.nodes.get(id)!).map((n) => ({ id: n.id, fid: n.fid, fileName: n.name, fileSize: n.content.length, type: n.type })), aes);
+      }
+      case "QueryShareFiles": {
+        if (!this.inShare(p.id, String(p.directoryId)) || this.nodes.get(String(p.directoryId))?.type !== 0) return this.rspFail(res, "130013", "分享文件不存在");
+        return this.ok(res, { files: children(String(p.directoryId)).map((n) => ({ id: n.id, fid: n.fid, name: n.name, type: n.type, size: n.content.length })) }, aes);
+      }
       case "GetDownloadUrlV2":
         return this.ok(res, { list: p.fidList.filter((fid: string) => [...this.nodes.values()].some((n) => n.fid === fid)).map((fid: string) => ({ fid, downloadUrl: `${this.base}/dl/${encodeURIComponent(fid)}?sign=a b|c` })) }, aes);
-      case "GetDownloadUrlV3":
-        return this.ok(res, { downloadUrl: `${this.base}/pack?ids=${[...p.fidList, ...p.dirList].join(",")}` }, aes);
       case "QueryCloudUsageInfo":
         return this.ok(res, { usageInfo: { byteTotalSize: 1099511627776, byteUsedSize: 12345678 }, vipLevel: "0" }, aes);
       default:

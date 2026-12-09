@@ -85,6 +85,8 @@ export interface UploadPartInput {
 }
 
 const UPLOAD_RETRY_TIMES = 2;
+/** pan.wo.cn 分享页列子文件夹时写死的 clientId。 */
+const SHARE_LIST_CLIENT_ID = "1001000001";
 // Isolate-level caches hold only *resolved* values. A Promise created while serving one
 // request is tied to that request's I/O context in Workers; awaiting it from another
 // request (especially after the first was cancelled) throws or hangs. So every request
@@ -226,14 +228,27 @@ export class WopanClient {
 
   async share(fileIds: string[], folderIds: string[], days: number): Promise<{ url?: string; code?: string; raw: JsonValue }> {
     const permanent = days <= 0;
-    const data = await this.woHome("ShareFile", async (t) => ({
-      fileIds: fileIds.join(","),
-      fileFolderIds: folderIds.join(","),
-      days: permanent ? 36500 : days,
-      shareType: permanent ? "1" : "0",
-      clientId: CLIENT_ID,
-      familyId: await this.familyId(t),
-    }));
+    let data: JsonValue;
+    try {
+      data = await this.woHome("ShareFile", async (t) => ({
+        fileIds: fileIds.join(","),
+        fileFolderIds: folderIds.join(","),
+        days: permanent ? 36500 : days,
+        shareType: permanent ? "1" : "0",
+        clientId: CLIENT_ID,
+        familyId: await this.familyId(t),
+      }));
+    } catch (error) {
+      // 分享文件夹时上游会回 1033「文件或文件信息不符合条件」；官方网页端只发这几个字段，按它的格式再试一次。
+      if (!(error instanceof HttpError) || !/\b1033\b/.test(error.message)) throw error;
+      data = await this.woHome("ShareFile", {
+        fileIds: fileIds.join(","),
+        fileFolderIds: folderIds.join(","),
+        days: permanent ? 36500 : days,
+        autoFill: "2",
+        clientId: CLIENT_ID,
+      });
+    }
     return {
       url: pickString(data, ["shareUrl", "url", "shareLink", "link"]),
       code: pickString(data, ["shareCode", "code", "extractCode", "password"]),
@@ -243,6 +258,11 @@ export class WopanClient {
 
   shareDetail(shareId: string, shareCode: string): Promise<JsonValue> {
     return this.woHome("ShareFileDetail", { shareId, shareCode }, { secret: true, secretType: "clientSecret", clientId: CLIENT_ID });
+  }
+
+  /** Lists one folder inside someone's share (same call the pan.wo.cn share page makes). */
+  queryShareFiles(shareId: string, directoryId: string): Promise<JsonValue> {
+    return this.woHome("QueryShareFiles", { clientId: SHARE_LIST_CLIENT_ID, directoryId, id: shareId }, { secret: true, clientId: CLIENT_ID });
   }
 
   async getDownloadUrls(fids: string[]): Promise<Map<string, string>> {
@@ -259,15 +279,6 @@ export class WopanClient {
   async getDownloadUrl(fid: string): Promise<string> {
     const url = (await this.getDownloadUrls([fid])).get(fid);
     if (!url) throw new HttpError(404, "文件不存在或无法获取下载地址", "not_found");
-    return url;
-  }
-
-  async getPackUrl(fileFids: string[], dirIds: string[]): Promise<string> {
-    if (!fileFids.length && !dirIds.length) throw new HttpError(400, "没有可打包的项目", "bad_request");
-    const param: JsonObject = { spaceType: this.config.spaceType, fidList: fileFids, dirList: dirIds, clientId: CLIENT_ID };
-    if (this.config.spaceType === "1") param.familyId = this.config.familyId;
-    const url = pickString(await this.woHome("GetDownloadUrlV3", param), ["downloadUrl"]);
-    if (!url) throw new HttpError(502, "上游未返回打包下载地址", "upstream");
     return url;
   }
 

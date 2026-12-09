@@ -1,7 +1,7 @@
 import { b64urlDecode, b64urlEncode, fromUtf8, timingSafeEqual, utf8 } from "../util/encoding";
 
 /** Distinct key purposes; a token signed for one purpose never verifies for another. */
-export type KeyPurpose = "session" | "cap" | "upload" | "bed" | "pack" | "bootstrap";
+export type KeyPurpose = "session" | "cap" | "upload" | "bed" | "share" | "bootstrap";
 
 // Resolved keys only; never share a pending Promise across requests.
 const keyCache = new Map<string, CryptoKey>();

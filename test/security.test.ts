@@ -65,7 +65,7 @@ describe("认证与会话", () => {
       ["GET", "/api/me"], ["GET", "/api/list?id=0&fid=0&cap=x"], ["POST", "/api/mkdir"], ["POST", "/api/rename"],
       ["POST", "/api/delete"], ["POST", "/api/move"], ["POST", "/api/copy"], ["POST", "/api/share"], ["POST", "/api/resolve"],
       ["GET", "/api/account"], ["GET", "/api/file/view?id=a&fid=a&cap=x"], ["GET", "/api/file/download?id=a&fid=a&cap=x"],
-      ["POST", "/api/file/direct"], ["POST", "/api/links"], ["POST", "/api/pack"], ["GET", "/api/pack/download?t=x"],
+      ["POST", "/api/file/direct"], ["POST", "/api/links"], ["GET", "/api/resolve/dir?s=x&id=x"], ["GET", "/api/resolve/file?t=x"], ["POST", "/api/resolve/links"],
       ["POST", "/api/upload/init"], ["POST", "/api/upload/part?part=1"], ["PUT", "/api/upload?id=0&fid=0&cap=x&name=a"],
       ["POST", "/api/me/password"], ["POST", "/api/me/logout-all"], ["GET", "/api/admin/users"], ["POST", "/api/admin/users"],
       ["PATCH", "/api/admin/users/0123456789abcdef"], ["DELETE", "/api/admin/users/0123456789abcdef"],
@@ -385,7 +385,6 @@ describe("文件夹访问控制 (ACL)", () => {
     // Even with a structurally valid cap forged for the admin, the viewer is rejected.
     assert.equal((await viewer.get(`/api/list?${qs(secret2)}`)).status, 403);
     assert.equal((await viewer.get(`/api/file/download?${qs(salaryCapForAdmin)}`)).status, 403);
-    assert.equal((await viewer.post("/api/pack", { items: [ref(secret2)] })).status, 403);
   });
 
   it("授权用户可以看到并进入受限文件夹", async () => {

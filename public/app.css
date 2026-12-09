@@ -739,3 +739,13 @@ html.no-dir-upload .dir-upload { display: none !important; }
 .dl-line { font-weight: 600; font-size: 14px; }
 .dl-sub { font-size: 12px; }
 .dl-modal .up-fails { max-height: 160px; overflow: auto; }
+
+.share-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 8px; }
+.share-list { max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+.share-row { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--border); }
+.share-row:last-child { border-bottom: 0; }
+.share-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.share-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.share-name small { font-size: 11px; }
+.share-list > button { margin: 8px auto; display: block; }
+.copy-area { width: 100%; min-height: 180px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }

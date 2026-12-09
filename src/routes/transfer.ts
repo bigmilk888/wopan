@@ -37,7 +37,7 @@ function inlineType(name: string): string | null {
   return null;
 }
 
-async function proxyFile(
+export async function proxyFile(
   request: Request,
   upstreamUrl: string,
   name: string,
@@ -74,7 +74,7 @@ async function proxyFile(
   return new Response(request.method === "HEAD" ? null : upstream.body, { status: upstream.status, headers });
 }
 
-function redirect(location: string, cacheSeconds = 0): Response {
+export function redirect(location: string, cacheSeconds = 0): Response {
   const headers: Record<string, string> = { Location: normalizeRedirectUrl(location), ...API_SECURITY_HEADERS };
   // Public file-bed links may be cached by the viewer's browser so repeat views don't hit the
   // worker (each hit counts against the daily request quota). Authenticated routes stay no-store.
@@ -89,7 +89,6 @@ const BED_PROXY_CACHE_S = 3600;
 // ------------------------------------------------------------------ signed tokens
 
 interface BedToken { fid: string; n: string; u: string; v: number; exp: number }
-interface PackToken { u: string; f: string[]; d: string[]; n: string; exp: number }
 interface UploadToken {
   u: string; dir: string; n: string; s: number; ct: string;
   uid: string; tp: number; bn: string; exp: number;
@@ -189,37 +188,6 @@ export function registerTransferRoutes(router: Router): void {
   // Old md5-signed links are intentionally no longer accepted.
   router.on("GET", "/api/bed", async () => {
     throw new HttpError(410, "旧版文件床链接已停用，请重新生成链接", "legacy_link");
-  });
-
-  // Zip packaging: returns upstream pack URL plus a short-lived worker download link.
-  router.on("POST", "/api/pack", async (ctx) => {
-    const a = await authed(ctx);
-    requirePermission(a.user, "read");
-    const body = await readJson(ctx.request);
-    const items = await openCaps(a, body.items);
-    const files = items.filter((i) => i.type === 1).map((i) => i.fid);
-    const dirs = items.filter((i) => i.type === 0).map((i) => i.id);
-    const name = displayName(str(body, "name", 255).replace(/\.zip$/i, ""), "wopan-download");
-    const token = await signToken(await deriveKey(appSecret(ctx.env), "pack"), {
-      u: a.user.id, f: files, d: dirs, n: name, exp: nowSeconds() + 600,
-    } satisfies PackToken);
-    const out: Record<string, unknown> = { download: `/api/pack/download?t=${encodeURIComponent(token)}` };
-    if (hasPermission(a.user, "share")) out.url = await a.wopan.getPackUrl(files, dirs);
-    auditUser(a, "pack", items.map((i) => i.id).join(","));
-    return json(out);
-  });
-
-  router.on("GET", "/api/pack/download", async (ctx) => {
-    const auth = await authenticate(ctx.env, ctx.request);
-    requirePermission(auth.user, "read");
-    const result = await verifyToken<PackToken>(await deriveKey(appSecret(ctx.env), "pack"), ctx.url.searchParams.get("t") || "");
-    if (!result.ok || result.payload.u !== auth.user.id) throw new HttpError(403, "下载链接无效或已过期", "bad_link");
-    const t = result.payload;
-    const url = await wopanClient(ctx.env).getPackUrl(t.f, t.d);
-    const res = await proxyFile(ctx.request, url, `${t.n}.zip`, "attachment");
-    const headers = new Headers(res.headers);
-    headers.set("Content-Type", "application/zip");
-    return new Response(res.body, { status: res.status, headers });
   });
 
   // ---- uploads ---------------------------------------------------------------

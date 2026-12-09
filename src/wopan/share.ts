@@ -94,22 +94,43 @@ export async function parseShareLink(raw: string, codeOverride = ""): Promise<{ 
   return { shareId: resolved.shareId, shareCode: shareCode || resolved.shareCode };
 }
 
-export async function resolveShare(client: WopanClient, shareId: string, shareCode: string): Promise<{ url: string; name: string; packed: boolean }> {
-  const list = collectShareFiles(await client.shareDetail(shareId, shareCode));
-  const isDir = (it: ShareFileEntry) => String(it.type ?? it.fileType ?? "1") === "0";
-  const nameOf = (it: ShareFileEntry) => (typeof it.name === "string" ? it.name : typeof it.fileName === "string" ? it.fileName : "");
-  const files = list.filter((it) => !isDir(it) && (it.fid || it.id));
-  const dirs = list.filter((it) => isDir(it) && (it.fid || it.id));
+export interface ShareEntry {
+  name: string;
+  type: 0 | 1;
+  size: number;
+  /** File id used for download links (files only). */
+  fid: string;
+  /** Folder id used to list its contents (folders only). */
+  id: string;
+}
 
-  if (files.length === 1 && dirs.length === 0) {
-    const fid = String(files[0].fid || files[0].id);
-    return { url: await client.getDownloadUrl(fid), name: nameOf(files[0]) || "download", packed: false };
+const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+
+function toEntries(list: ShareFileEntry[]): ShareEntry[] {
+  const out: ShareEntry[] = [];
+  for (const it of list as (ShareFileEntry & Record<string, unknown>)[]) {
+    const isDir = String(it.type ?? it.fileType ?? "1") === "0";
+    const name = str(it.name) || str(it.fileName) || str(it.directoryName);
+    const size = Number(it.size ?? it.fileSize ?? 0) || 0;
+    if (isDir) {
+      const id = str(it.id) || str(it.fid);
+      if (id) out.push({ name: name || "文件夹", type: 0, size: 0, fid: "", id });
+    } else {
+      const fid = str(it.fid) || str(it.id);
+      if (fid) out.push({ name: name || "file", type: 1, size, fid, id: str(it.id) });
+    }
   }
-  if (!files.length && !dirs.length) throw new HttpError(404, "分享中没有可下载的文件", "not_found");
-  const url = await client.getPackUrl(
-    files.map((it) => String(it.fid || it.id)),
-    dirs.map((it) => String(it.fid || it.id)),
-  );
-  const first = nameOf(files[0] || dirs[0]);
-  return { url, name: first ? `${first} 等 ${files.length + dirs.length} 项.zip` : `分享打包_${shareId}.zip`, packed: true };
+  return out;
+}
+
+/** Top-level entries of a share. */
+export async function shareTop(client: WopanClient, shareId: string, shareCode: string): Promise<ShareEntry[]> {
+  return toEntries(collectShareFiles(await client.shareDetail(shareId, shareCode)));
+}
+
+/** Contents of one folder inside a share. */
+export async function shareDir(client: WopanClient, shareId: string, dirId: string): Promise<ShareEntry[]> {
+  const data = await client.queryShareFiles(shareId, dirId);
+  const files = data && typeof data === "object" && !Array.isArray(data) ? (data as JsonObject).files : data;
+  return toEntries(Array.isArray(files) ? (files as ShareFileEntry[]) : collectShareFiles(data));
 }
