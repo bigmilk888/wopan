@@ -24,6 +24,7 @@ Worker 约 0.3 MB/s），但有总带宽上限；前端按实测速度自动分�
 - 服务器上 `/opt/wopan-relay/` 放 `server.mjs`、`.env`（参考 `.env.example`）、`Caddyfile.cloudflare`、`wopan-relay.service`，
   然后 `bash install.sh`：安装 Node 22、Caddy，启用 systemd 服务。
 - `.env` 的 `ALLOWED_ORIGINS` 必须包含用户实际打开的网站地址（现为 `https://wopan.pige.ink` 和 workers.dev 地址），否则浏览器跨域被拒、全部改走 Worker。
+- 内核开启 BBR（`/etc/sysctl.d/90-bbr.conf`，install.sh 会写入）：实测中转到联通单连接从 cubic 的约 0.1 MB/s 提升到 1.4–2.5 MB/s。
 - 防火墙（ufw）：22 端口开放；80/443 只放行 Cloudflare IP 段（https://www.cloudflare.com/ips-v4 、ips-v6）。
 - 分配规则：Worker 单片约 30 秒，中转单片约 2–3 秒，前端只在队列长于「Worker 一片时间内中转能传完的片数」时才分片给 Worker，
   所以几百 MB 以内的文件通常全部走中转；中转繁忙/故障时自动改走 Worker，暂停 60 秒后重新接入。

@@ -56,7 +56,15 @@
     }
   }
 
+  // 文件列表本地缓存：返回上级、重进文件夹时 60 秒内直接用缓存（不发请求）；1–10 分钟内先显示缓存、后台刷新。
+  // 任何写操作（上传、删除、重命名、移动、新建等）都会清空缓存；「刷新」按钮总是重新拉取。
+  const LIST_FRESH_MS = 60 * 1000;
+  const LIST_STALE_MS = 10 * 60 * 1000;
+  const listCache = new Map();
+  const listKey = (dir, page) => `${state.user ? state.user.id : ''}|${dir.id}|${page}|${state.pageSize}`;
+
   async function api(method, path, body, opts = {}) {
+    if (method !== 'GET') listCache.clear();
     const headers = { 'X-Wopan-Request': '1' };
     let payload;
     if (body !== undefined) {
@@ -358,12 +366,26 @@
     state.stack = fresh;
   }
 
-  async function load(page = state.page, recovered = false) {
+  // cached = true：导航（进入、返回、面包屑、翻页）时可用本地缓存；默认（刷新、写操作后）总是重新拉取。
+  async function load(page = state.page, recovered = false, cached = false) {
     const dir = currentDir();
     if (!dir) return;
     const seq = ++state.loadSeq;
+    const key = listKey(dir, page);
+    const hit = cached ? listCache.get(key) : null;
+    const age = hit ? Date.now() - hit.at : Infinity;
+    if (!cached) listCache.delete(key);
+    if (hit && age < LIST_STALE_MS) {
+      state.items = hit.data.items;
+      state.page = hit.data.page;
+      state.hasMore = hit.data.hasMore;
+      state.selected.clear();
+      render();
+      if (age < LIST_FRESH_MS) return;
+    } else {
+      $('rows').replaceChildren(h('tr', null, h('td', { colspan: 5, class: 'empty', text: '加载中…' })));
+    }
     state.loading = true;
-    $('rows').replaceChildren(h('tr', null, h('td', { colspan: 5, class: 'empty', text: '加载中…' })));
     try {
       let data;
       try {
@@ -374,11 +396,14 @@
         if (seq === state.loadSeq) { state.loading = false; return load(page, true); }
         return;
       }
+      listCache.set(key, { data, at: Date.now() });
+      if (listCache.size > 200) listCache.delete(listCache.keys().next().value);
       if (seq !== state.loadSeq) return;
       state.items = data.items;
       state.page = data.page;
       state.hasMore = data.hasMore;
-      state.selected.clear();
+      // 后台刷新时保留用户已勾选的项目（仍存在的）
+      if (hit) { for (const id of [...state.selected.keys()]) if (!data.items.some((x) => x.id === id)) state.selected.delete(id); } else state.selected.clear();
       render();
     } catch (err) {
       if (seq !== state.loadSeq) return;
@@ -391,7 +416,7 @@
 
   function enter(item) {
     state.stack.push({ ...refOf(item), name: item.name });
-    load(0);
+    load(0, false, true);
   }
 
   function renderCrumbs() {
@@ -403,7 +428,7 @@
       nav.append(h('button', {
         class: last ? 'current' : '',
         text: d.name,
-        onclick: () => { if (last) return; state.stack = state.stack.slice(0, i + 1); load(0); },
+        onclick: () => { if (last) return; state.stack = state.stack.slice(0, i + 1); load(0, false, true); },
       }));
     });
     $('backBtn').disabled = state.stack.length <= 1;
@@ -481,9 +506,9 @@
 
   // ------------------------------------------------------------------ toolbar
   $('reloadBtn').onclick = () => load(state.page);
-  $('backBtn').onclick = () => { if (state.stack.length > 1) { state.stack.pop(); load(0); } };
-  $('pagePrev').onclick = () => { if (state.page > 0) load(state.page - 1); };
-  $('pageNext').onclick = () => { if (state.hasMore) load(state.page + 1); };
+  $('backBtn').onclick = () => { if (state.stack.length > 1) { state.stack.pop(); load(0, false, true); } };
+  $('pagePrev').onclick = () => { if (state.page > 0) load(state.page - 1, false, true); };
+  $('pageNext').onclick = () => { if (state.hasMore) load(state.page + 1, false, true); };
   $('pageSize').onchange = () => { state.pageSize = Number($('pageSize').value) || 50; load(0); };
   $('checkAll').onchange = (e) => {
     state.selected.clear();
@@ -1172,6 +1197,7 @@
       clearInterval(ticker);
     }
     resumeStore.del(task.fp);
+    listCache.clear(); // 上传不经过 api()，单独清缓存
     task.done = true;
     task.bar.style.width = '100%';
     setTask(task, '已完成', 'done');
