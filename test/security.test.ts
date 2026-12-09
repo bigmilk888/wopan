@@ -464,6 +464,18 @@ describe("上传完整性", () => {
     assert.equal((await send(editor, "x.y", 1, Buffer.alloc(10))).status, 403);
   });
 
+  it("0 字节文件：init 和流式 PUT 都直接拒绝，不调用上游", async () => {
+    const root = await rootOf(editor);
+    const before = h.mock.state.uploadedParts.length;
+    const r1 = await editor.post("/api/upload/init", { dir: ref(root), fileName: "empty.txt", fileSize: 0 });
+    assert.equal(r1.status, 400);
+    assert.equal((await body(r1)).code, "empty_file");
+    const r2 = await editor.req("PUT", `/api/upload?${qs(root, { name: "empty.txt" })}`, { body: Buffer.alloc(0) });
+    assert.equal(r2.status, 400);
+    assert.equal((await body(r2)).code, "empty_file");
+    assert.equal(h.mock.state.uploadedParts.length, before);
+  });
+
   it("流式 PUT 上传（API 客户端）", async () => {
     const root = await rootOf(editor);
     const r = await editor.req("PUT", `/api/upload?${qs(root, { name: "stream.bin" })}`, { body: data, headers: { "Content-Type": "application/octet-stream" } });

@@ -53,6 +53,7 @@ export class MockWopan {
   uploads = new Map<string, { parts: Map<number, Buffer>; info: any; total: number; name: string }>();
   state: MockState;
   refreshDelayMs = 80;
+  zoneDelayMs = 0;
   private seq = 1000;
 
   constructor(initialAccess = newToken("acc"), initialRefresh = newToken("ref")) {
@@ -233,7 +234,7 @@ export class MockWopan {
     res.writeHead(404).end("not found");
   }
 
-  private woHome(res: ServerResponse, key: string, p: any, aes: string) {
+  private async woHome(res: ServerResponse, key: string, p: any, aes: string) {
     const children = (parent: string) => [...this.nodes.values()].filter((n) => n.parent === parent);
     switch (key) {
       case "QueryAllFiles": {
@@ -244,6 +245,7 @@ export class MockWopan {
       case "FamilyUserCurrentEncode":
         return this.ok(res, { defaultHomeId: 4242 }, aes);
       case "GetZoneInfo":
+        if (this.zoneDelayMs) await new Promise((r) => setTimeout(r, this.zoneDelayMs));
         return this.ok(res, { url: this.base }, aes);
       case "CreateDirectory": {
         const id = `d${this.seq++}`;

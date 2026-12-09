@@ -3,7 +3,7 @@
  * Stateless apart from small per-isolate caches; access tokens come from a TokenSource
  * so that concurrent requests across isolates share one refresh (see control/do.ts).
  */
-import { HttpError } from "../http";
+import { HttpError, describeError } from "../http";
 import { randomHex } from "../util/encoding";
 import {
   APP_ID,
@@ -62,8 +62,18 @@ export interface UploadPartInput {
 }
 
 const UPLOAD_RETRY_TIMES = 2;
-const zoneCache = new Map<string, Promise<string>>();
-const familyCache = new Map<string, Promise<string>>();
+// Isolate-level caches hold only *resolved* values. A Promise created while serving one
+// request is tied to that request's I/O context in Workers; awaiting it from another
+// request (especially after the first was cancelled) throws or hangs. So every request
+// does its own lookup on a miss and only the resulting string is shared.
+const zoneCache = new Map<string, string>();
+const familyCache = new Map<string, string>();
+const MAX_CACHE_ENTRIES = 16;
+
+function remember(cache: Map<string, string>, key: string, value: string): void {
+  cache.set(key, value);
+  if (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value as string);
+}
 
 export class WopanClient {
   constructor(private readonly config: WopanConfig, private readonly tokens: TokenSource) {}
@@ -95,17 +105,12 @@ export class WopanClient {
   private async familyId(accessToken: string): Promise<string> {
     if (this.config.spaceType === "1") return this.config.familyId;
     const cacheKey = `${this.config.baseUrl}|${tokenKey(accessToken)}`;
-    let pending = familyCache.get(cacheKey);
-    if (!pending) {
-      pending = callWoHome({ baseUrl: this.config.baseUrl, accessToken, key: "FamilyUserCurrentEncode", param: { clientId: CLIENT_ID } }).then((data) => {
-        const obj = (data || {}) as JsonObject;
-        return String(obj.defaultHomeId ?? "");
-      });
-      familyCache.set(cacheKey, pending);
-      pending.catch(() => familyCache.delete(cacheKey));
-      if (familyCache.size > 16) familyCache.delete(familyCache.keys().next().value as string);
-    }
-    return pending;
+    const cached = familyCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const data = await callWoHome({ baseUrl: this.config.baseUrl, accessToken, key: "FamilyUserCurrentEncode", param: { clientId: CLIENT_ID } });
+    const familyId = String(((data || {}) as JsonObject).defaultHomeId ?? "");
+    remember(familyCache, cacheKey, familyId);
+    return familyId;
   }
 
   async list(parentDirectoryId: string, pageNum: number, pageSize: number, sortRule = 0): Promise<WopanItem[]> {
@@ -237,14 +242,21 @@ export class WopanClient {
 
   private async uploadBaseUrl(accessToken: string): Promise<string> {
     if (this.config.zoneUrl) return this.config.zoneUrl;
-    let pending = zoneCache.get(this.config.baseUrl);
-    if (!pending) {
-      pending = callWoHome({ baseUrl: this.config.baseUrl, accessToken, key: "GetZoneInfo", param: { appId: APP_ID }, bodyExtra: { key: true } })
-        .then((data) => pickString(data, ["url"])?.replace(/\/+$/, "") || this.config.defaultZoneUrl)
-        .catch(() => this.config.defaultZoneUrl);
-      zoneCache.set(this.config.baseUrl, pending);
+    const cached = zoneCache.get(this.config.baseUrl);
+    if (cached) return cached;
+    try {
+      const data = await callWoHome({ baseUrl: this.config.baseUrl, accessToken, key: "GetZoneInfo", param: { appId: APP_ID }, bodyExtra: { key: true } });
+      const url = pickString(data, ["url"])?.replace(/\/+$/, "");
+      if (url) {
+        remember(zoneCache, this.config.baseUrl, url);
+        return url;
+      }
+      console.error("GetZoneInfo returned no url; using default zone");
+    } catch (error) {
+      console.error("GetZoneInfo failed; using default zone", describeError(error));
     }
-    return pending;
+    // Do not cache the fallback so a transient failure is retried by the next upload.
+    return this.config.defaultZoneUrl;
   }
 
   static newUploadIds(fileSize: number): { uniqueId: string; totalPart: number; batchNo: string } {
@@ -257,18 +269,27 @@ export class WopanClient {
 
   /** Uploads a single part to upload2C. Returns the upstream JSON of that part. */
   async uploadPart(input: UploadPartInput): Promise<JsonObject> {
-    const accessToken = await this.tokens.get();
-    const fileInfo: JsonObject = {
-      spaceType: this.config.spaceType,
-      directoryId: input.directoryId,
-      batchNo: input.batchNo,
-      fileName: input.fileName,
-      fileSize: input.fileSize,
-      fileType: fileType(input.fileName),
-    };
-    if (this.config.spaceType === "1") fileInfo.familyId = this.config.familyId;
-    const url = `${await this.uploadBaseUrl(accessToken)}/openapi/client/upload2C`;
-    const encryptedInfo = await encryptWithKey(tokenKey(accessToken), fileInfo);
+    let accessToken: string;
+    let url: string;
+    let encryptedInfo: string;
+    try {
+      accessToken = await this.tokens.get();
+      const fileInfo: JsonObject = {
+        spaceType: this.config.spaceType,
+        directoryId: input.directoryId,
+        batchNo: input.batchNo,
+        fileName: input.fileName,
+        fileSize: input.fileSize,
+        fileType: fileType(input.fileName),
+      };
+      if (this.config.spaceType === "1") fileInfo.familyId = this.config.familyId;
+      url = `${await this.uploadBaseUrl(accessToken)}/openapi/client/upload2C`;
+      encryptedInfo = await encryptWithKey(tokenKey(accessToken), fileInfo);
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      console.error("upload prepare failed", input.partIndex, describeError(error));
+      throw new HttpError(502, `分片 ${input.partIndex} 上传准备失败，请重试`, "upload_prepare");
+    }
 
     let lastError: unknown;
     for (let attempt = 0; attempt <= UPLOAD_RETRY_TIMES; attempt++) {

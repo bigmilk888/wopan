@@ -3,25 +3,23 @@ import { b64urlDecode, b64urlEncode, fromUtf8, timingSafeEqual, utf8 } from "../
 /** Distinct key purposes; a token signed for one purpose never verifies for another. */
 export type KeyPurpose = "session" | "cap" | "upload" | "bed" | "pack" | "bootstrap";
 
-const keyCache = new Map<string, Promise<CryptoKey>>();
+// Resolved keys only; never share a pending Promise across requests.
+const keyCache = new Map<string, CryptoKey>();
 
-export function deriveKey(secret: string, purpose: string): Promise<CryptoKey> {
+export async function deriveKey(secret: string, purpose: string): Promise<CryptoKey> {
   const cacheKey = `${purpose}\u0000${secret}`;
-  let key = keyCache.get(cacheKey);
-  if (!key) {
-    key = (async () => {
-      const base = await crypto.subtle.importKey("raw", utf8(secret), "HKDF", false, ["deriveKey"]);
-      return crypto.subtle.deriveKey(
-        { name: "HKDF", hash: "SHA-256", salt: utf8("wopan-worker/v2"), info: utf8(purpose) },
-        base,
-        { name: "HMAC", hash: "SHA-256", length: 256 },
-        false,
-        ["sign", "verify"],
-      );
-    })();
-    keyCache.set(cacheKey, key);
-    if (keyCache.size > 64) keyCache.delete(keyCache.keys().next().value as string);
-  }
+  const cached = keyCache.get(cacheKey);
+  if (cached) return cached;
+  const base = await crypto.subtle.importKey("raw", utf8(secret), "HKDF", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: utf8("wopan-worker/v2"), info: utf8(purpose) },
+    base,
+    { name: "HMAC", hash: "SHA-256", length: 256 },
+    false,
+    ["sign", "verify"],
+  );
+  keyCache.set(cacheKey, key);
+  if (keyCache.size > 64) keyCache.delete(keyCache.keys().next().value as string);
   return key;
 }
 

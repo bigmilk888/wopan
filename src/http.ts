@@ -26,6 +26,12 @@ export function json(data: unknown, status = 200, extra: HeadersInit = {}): Resp
   return new Response(JSON.stringify(data), { status, headers });
 }
 
+/** Full error text for server logs (name, message, stack); never sent to clients. */
+export function describeError(error: unknown): string {
+  if (error instanceof Error) return `${error.name}: ${error.message}${error.stack ? `\n${error.stack}` : ""}`;
+  return String(error);
+}
+
 export function errorResponse(error: unknown): Response {
   if (error instanceof HttpError) {
     const headers: Record<string, string> = {};
@@ -33,7 +39,7 @@ export function errorResponse(error: unknown): Response {
     return json({ error: error.message, code: error.code }, error.status, headers);
   }
   // Never leak internal error details to the client.
-  console.error("unhandled error", error);
+  console.error("unhandled error", describeError(error));
   return json({ error: "服务器内部错误", code: "internal" }, 500);
 }
 

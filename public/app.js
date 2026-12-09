@@ -768,6 +768,8 @@
 
   async function runUpload(task) {
     const { file, dir } = task;
+    // 联通云盘拒收空文件；直接失败，不发请求也不重试。
+    if (file.size === 0) throw new Error('不支持上传 0 字节文件');
     setTask(task, '准备中');
     const init = await api('POST', '/api/upload/init', { dir: refOf(dir), fileName: file.name, fileSize: file.size, contentType: file.type || 'application/octet-stream' });
     let uploaded = 0;

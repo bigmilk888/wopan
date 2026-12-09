@@ -21,7 +21,6 @@ const userCache = new Map<string, Cached<UserRecord | null>>();
 let aclCache: Cached<AclSnapshot> | null = null;
 let linkVerCache: Cached<number> | null = null;
 let tokenCache: Cached<string> | null = null;
-let tokenInflight: Promise<string> | null = null;
 
 export function unwrap<T>(result: Result<T>): T {
   if (result.ok) return result.value;
@@ -107,17 +106,11 @@ export class ControlTokenSource implements TokenSource {
 
   async get(): Promise<string> {
     if (tokenCache && Date.now() - tokenCache.at < TOKEN_TTL_MS) return tokenCache.value;
-    tokenInflight ??= control(this.env)
-      .getWopanAccessToken()
-      .then((r) => {
-        const token = unwrap(r);
-        tokenCache = { value: token, at: Date.now() };
-        return token;
-      })
-      .finally(() => {
-        tokenInflight = null;
-      });
-    return tokenInflight;
+    // Each request asks the DO itself (cheap, and the DO serialises). Sharing an in-flight
+    // Promise across requests is unsafe in Workers: it is bound to the request that made it.
+    const token = unwrap(await control(this.env).getWopanAccessToken());
+    tokenCache = { value: token, at: Date.now() };
+    return token;
   }
 
   async refresh(stale: string): Promise<string> {

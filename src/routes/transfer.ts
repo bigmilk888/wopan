@@ -212,6 +212,7 @@ export function registerTransferRoutes(router: Router): void {
     const fileName = validName(body.fileName, "文件名");
     const fileSize = Number(body.fileSize);
     if (!Number.isSafeInteger(fileSize) || fileSize < 0) throw new HttpError(400, "文件大小无效", "bad_request");
+    if (fileSize === 0) throw new HttpError(400, "不支持上传 0 字节文件", "empty_file");
     if (fileSize > maxUploadBytes(ctx.env)) throw new HttpError(413, "文件超过允许的最大大小", "payload_too_large");
     const contentType = (str(body, "contentType", 128) || "application/octet-stream").replace(/[^\w.+/-]/g, "");
     const ids = WopanClient.newUploadIds(fileSize);
@@ -253,6 +254,7 @@ export function registerTransferRoutes(router: Router): void {
     if (!ctx.request.headers.get("Content-Length") || !Number.isSafeInteger(fileSize) || fileSize < 0) {
       throw new HttpError(411, "需要 Content-Length", "length_required");
     }
+    if (fileSize === 0) throw new HttpError(400, "不支持上传 0 字节文件", "empty_file");
     if (fileSize > maxUploadBytes(ctx.env)) throw new HttpError(413, "文件超过允许的最大大小", "payload_too_large");
     const ids = WopanClient.newUploadIds(fileSize);
     const contentType = (ctx.request.headers.get("Content-Type") || "application/octet-stream").slice(0, 128);

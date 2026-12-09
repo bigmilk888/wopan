@@ -44,14 +44,14 @@ export function calHeader(channel: string, key: string): JsonObject {
   return { key, resTime, reqSeq, channel, sign: md5(`${key}${resTime}${reqSeq}${channel}${version}`), version };
 }
 
-const aesKeyCache = new Map<string, Promise<CryptoKey>>();
-function aesKey(rawKey: string): Promise<CryptoKey> {
-  let key = aesKeyCache.get(rawKey);
-  if (!key) {
-    key = crypto.subtle.importKey("raw", utf8(rawKey), "AES-CBC", false, ["encrypt", "decrypt"]);
-    aesKeyCache.set(rawKey, key);
-    if (aesKeyCache.size > 32) aesKeyCache.delete(aesKeyCache.keys().next().value as string);
-  }
+// Resolved keys only; never share a pending Promise across requests.
+const aesKeyCache = new Map<string, CryptoKey>();
+async function aesKey(rawKey: string): Promise<CryptoKey> {
+  const cached = aesKeyCache.get(rawKey);
+  if (cached) return cached;
+  const key = await crypto.subtle.importKey("raw", utf8(rawKey), "AES-CBC", false, ["encrypt", "decrypt"]);
+  aesKeyCache.set(rawKey, key);
+  if (aesKeyCache.size > 32) aesKeyCache.delete(aesKeyCache.keys().next().value as string);
   return key;
 }
 
