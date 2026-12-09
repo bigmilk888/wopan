@@ -2,9 +2,10 @@ import { authorizeItems, openCap, openCaps } from "../auth/access";
 import type { ItemRef } from "../auth/caps";
 import { deriveKey, nowSeconds, signToken, verifyToken } from "../auth/keys";
 import { authenticate, hasPermission, requirePermission } from "../auth/session";
-import { getLinkVersion, getUser } from "../control/client";
-import { auditUser, authed, wopanClient, type Ctx } from "../context";
-import { appSecret, bedLinkTtlDays, maxUploadBytes } from "../env";
+import { timingSafeEqual, utf8 } from "../util/encoding";
+import { getAcl, getLinkVersion, getUser } from "../control/client";
+import { audit, auditUser, authed, wopanClient, type AuthedCtx, type Ctx } from "../context";
+import { appSecret, bedLinkTtlDays, maxUploadBytes, relayConfig } from "../env";
 import { API_SECURITY_HEADERS, HttpError, contentDisposition, json, readJson } from "../http";
 import type { Router } from "../router";
 import { displayName, queryRef, str, validName } from "../validate";
@@ -239,7 +240,8 @@ export function registerTransferRoutes(router: Router): void {
       u: a.user.id, dir: dir.id, n: fileName, s: fileSize, ct: contentType,
       uid: ids.uniqueId, tp: ids.totalPart, bn: ids.batchNo, exp: nowSeconds() + 24 * 3600,
     } satisfies UploadToken);
-    return json({ session, partSize: PART_SIZE, totalPart: ids.totalPart });
+    const relay = relayConfig(ctx.env);
+    return json({ session, partSize: PART_SIZE, totalPart: ids.totalPart, ...(relay ? { relay: relay.url } : {}) });
   });
 
   router.on("POST", "/api/upload/part", async (ctx) => {
@@ -265,6 +267,41 @@ export function registerTransferRoutes(router: Router): void {
     const done = partIndex === t.tp;
     if (done) auditUser(a, "upload", `${t.dir}/${t.n}`, true, `size=${t.s}`);
     return json({ ok: true, partIndex, done });
+  });
+
+  // Server-to-server: the upload relay exchanges a browser's signed upload session for the 沃盘
+  // upload parameters (including the access token). Authenticated with RELAY_SECRET; the session
+  // is re-checked against the user's current state and folder permissions on every call.
+  router.on("POST", "/api/relay/prepare", async (ctx) => {
+    const relay = relayConfig(ctx.env);
+    if (!relay) throw new HttpError(404, "未启用上传中转", "not_found");
+    const presented = (ctx.request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+    if (!presented || !timingSafeEqual(utf8(presented), utf8(relay.secret))) throw new HttpError(401, "中转凭证无效", "bad_relay_secret");
+    const body = await readJson(ctx.request);
+    const result = await verifyToken<UploadToken>(await deriveKey(appSecret(ctx.env), "upload"), typeof body.session === "string" ? body.session : "");
+    if (!result.ok) throw new HttpError(403, "上传会话无效或已过期", "bad_upload_session");
+    const t = result.payload;
+    const user = await getUser(ctx.env, t.u);
+    if (!user || user.disabled || user.mustChangePassword || !hasPermission(user, "write")) {
+      throw new HttpError(403, "上传会话所属账号已无上传权限", "bad_upload_session");
+    }
+    const a = { ...ctx, user, acl: await getAcl(ctx.env), wopan: wopanClient(ctx.env) } as AuthedCtx;
+    await authorizeItems(a, [{ id: t.dir, fid: t.dir, type: 0, parentId: "0" } satisfies ItemRef]);
+    const prepared = await a.wopan.prepareUpload({
+      directoryId: t.dir, fileName: t.n, fileSize: t.s, uniqueId: t.uid, totalPart: t.tp, batchNo: t.bn,
+    });
+    audit(ctx, { uid: user.id, username: user.username, action: "upload", target: `${t.dir}/${t.n}`, ok: true, detail: `size=${t.s} via=relay` });
+    return json({
+      ...prepared,
+      fileName: t.n,
+      contentType: t.ct,
+      fileSize: t.s,
+      totalPart: t.tp,
+      partSize: PART_SIZE,
+      user: user.id,
+      // The relay must re-prepare after this (permission changes, token rotation).
+      exp: Math.min(t.exp, nowSeconds() + 120),
+    });
   });
 
   // Streaming upload for API clients: PUT body = file content. Memory use stays at one part.

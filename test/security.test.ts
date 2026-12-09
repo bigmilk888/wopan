@@ -557,12 +557,12 @@ describe("媒体直链（/api/file/link）", () => {
     assert.equal((await fetch(`${h.base}/api/file/link?${qs(f)}`)).status, 401);
   });
 
-  it("页面 CSP 只为联通域名放开图片/媒体", async () => {
+  it("页面 CSP 只为联通域名放开图片/媒体，fetch/XHR 只允许本站和上传中转", async () => {
     const csp = (await fetch(`${h.base}/`)).headers.get("content-security-policy") || "";
     assert.match(csp, /img-src 'self' data: blob: https:\/\/\*\.pan\.wo\.cn:\*;/);
     assert.match(csp, /media-src 'self' blob: https:\/\/\*\.pan\.wo\.cn:\*;/);
     assert.match(csp, /script-src 'self';/);
-    assert.match(csp, /connect-src 'self';/);
+    assert.match(csp, /connect-src 'self' https:\/\/upload\.pige\.ink;/);
   });
 });
 

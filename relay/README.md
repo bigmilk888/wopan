@@ -1,0 +1,46 @@
+# 上传中转（可选）
+
+浏览器把上传分片同时发给 **Worker** 和这台 **中转服务器**：中转服务器到联通的线路快（实测 CN2 单连接约 2.5 MB/s，
+Worker 约 0.3 MB/s），但有总带宽上限；前端按实测速度自动分配，中转不可用或繁忙时全部改走 Worker。
+**下载、预览、登录、权限等全部仍在 Worker，不经过中转。**
+
+## 安全模型
+
+- 浏览器只拿到 Worker 签发的**上传会话**（绑定用户、目录、文件名、大小，24 小时有效），不带登录 Cookie。
+- 中转用 `RELAY_SECRET` 调 Worker 的 `/api/relay/prepare` 换取云盘上传参数（含云盘令牌）；
+  Worker 每次都会重新检查账号是否被禁用、是否仍有上传权限、目标目录是否仍可访问。参数在中转内存里最多缓存 2 分钟。
+- 云盘令牌只存在中转服务器内存中，不落盘、不写日志、不返回给浏览器。
+- 只接受 `ALLOWED_ORIGINS` 里的网站发起的跨域上传；分片大小、序号严格校验。
+
+## 限速
+
+- `RELAY_RATE_MBPS`：所有用户合计的带宽上限（默认 40）。接收浏览器数据的速度受转发速度反压，所以进、出两个方向都不会超过上限。
+- `RELAY_MAX_ACTIVE` / `RELAY_MAX_PER_USER` / `RELAY_MAX_QUEUE`：同时转发的分片数、每用户上限、排队上限。排满时返回 503，浏览器改走 Worker。
+- 运行状态：`curl https://up.example.com/health`
+
+## 部署（Docker，推荐）
+
+1. 准备子域名（如 `up.example.com`）A 记录指向服务器。**若域名在 Cloudflare，必须设为灰色云（仅 DNS）**，否则流量又绕回 Cloudflare。
+2. 生成共享密钥：`openssl rand -hex 32`
+3. 在服务器上：
+   ```bash
+   mkdir -p /opt/wopan-relay && cd /opt/wopan-relay
+   # 复制本目录下的 server.mjs Dockerfile docker-compose.yml Caddyfile .env.example
+   cp .env.example .env && vi .env      # 填 RELAY_DOMAIN、RELAY_SECRET 等
+   docker compose up -d --build
+   curl https://up.example.com/health
+   ```
+4. Worker 侧（项目根目录）：
+   - `npx wrangler secret put RELAY_SECRET`（与 `.env` 相同）
+   - `wrangler.toml` 的 `[vars]` 加 `RELAY_URL = "https://up.example.com"`
+   - `public/_headers` 的 `connect-src 'self'` 改为 `connect-src 'self' https://up.example.com`
+   - `npm run deploy`
+
+## 部署（不用 Docker）
+
+需要 Node.js ≥ 18。`server.mjs` 放到 `/opt/wopan-relay/`，`.env` 同目录，安装 `wopan-relay.service`，
+前面用已有的 nginx（参考 `nginx.conf.example`，关键是 `proxy_request_buffering off` 和 `client_max_body_size 9m`）或 Caddy 提供 HTTPS。
+
+## 停用
+
+删除 Worker 的 `RELAY_URL` 变量并重新部署即可，前端自动只走 Worker。

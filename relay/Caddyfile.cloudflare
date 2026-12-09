@@ -1,0 +1,17 @@
+# 经 Cloudflare 代理（橙色云）时使用：Caddy 自动申请证书（HTTP-01 经 Cloudflare 转到本机 80 端口）。
+# Cloudflare SSL 模式用「完全」或「完全（严格）」。
+upload.pige.ink {
+	request_body {
+		max_size 9MB
+	}
+	reverse_proxy 127.0.0.1:8790 {
+		flush_interval -1
+		transport http {
+			read_timeout 10m
+			write_timeout 10m
+		}
+	}
+	log {
+		output discard
+	}
+}

@@ -1,0 +1,392 @@
+#!/usr/bin/env node
+/**
+ * wopan upload relay — receives upload parts from browsers and streams them to 沃盘 (upload2C).
+ *
+ * - Browsers authenticate with the signed upload session issued by the Worker (/api/upload/init).
+ *   The relay exchanges it for the 沃盘 upload parameters via the Worker (/api/relay/prepare,
+ *   authenticated with RELAY_SECRET). The relay never sees user passwords or login sessions.
+ * - All transfers share one token bucket (RELAY_RATE_MBPS), so the server's bandwidth is never
+ *   saturated: reading from the browser is backpressured by writing upstream at the capped rate.
+ * - Limited concurrency (global + per user) with a short wait queue; when full it answers 503
+ *   relay_busy and the browser sends that part through the Worker instead.
+ *
+ * No dependencies. Node >= 18.  Configuration (environment variables):
+ *   WORKER_URL           https://wopan-worker.example.workers.dev   (required)
+ *   RELAY_SECRET         same value as the Worker secret RELAY_SECRET (required, >= 32 chars)
+ *   ALLOWED_ORIGINS      comma-separated site origins allowed to upload (required)
+ *   RELAY_RATE_MBPS      total bandwidth cap in Mbit/s (default 400)
+ *   RELAY_MAX_ACTIVE     parts transferred at once, all users (default 12)
+ *   RELAY_MAX_PER_USER   parts transferred at once per user (default 6)
+ *   RELAY_MAX_QUEUE      parts allowed to wait for a slot (default 12)
+ *   RELAY_QUEUE_WAIT_MS  max wait for a slot before 503 (default 15000)
+ *   RELAY_IDLE_MS        abort a transfer when no bytes move for this long (default 60000)
+ *   HOST / PORT          listen address (default 127.0.0.1:8790; put a TLS proxy such as Caddy in front)
+ */
+import { createHash, randomBytes } from "node:crypto";
+import http from "node:http";
+import https from "node:https";
+import { Transform } from "node:stream";
+import { pathToFileURL } from "node:url";
+
+const env = process.env;
+const num = (v, d, min, max) => {
+  const n = Number(v);
+  return v !== undefined && v !== "" && Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : d;
+};
+
+export function loadConfig(e = env) {
+  const cfg = {
+    workerUrl: (e.WORKER_URL || "").replace(/\/+$/, ""),
+    secret: (e.RELAY_SECRET || "").trim(),
+    origins: new Set((e.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim().replace(/\/+$/, "")).filter(Boolean)),
+    rateBytes: num(e.RELAY_RATE_MBPS, 400, 0.1, 100000) * 125000,
+    maxActive: num(e.RELAY_MAX_ACTIVE, 12, 1, 256),
+    maxPerUser: num(e.RELAY_MAX_PER_USER, 6, 1, 256),
+    maxQueue: num(e.RELAY_MAX_QUEUE, 12, 0, 10000),
+    queueWaitMs: num(e.RELAY_QUEUE_WAIT_MS, 15000, 0, 600000),
+    idleMs: num(e.RELAY_IDLE_MS, 60000, 1000, 3600000),
+    host: e.HOST || "127.0.0.1",
+    port: num(e.PORT, 8790, 0, 65535),
+  };
+  const problems = [];
+  if (!/^https?:\/\//.test(cfg.workerUrl)) problems.push("WORKER_URL");
+  if (cfg.secret.length < 32) problems.push("RELAY_SECRET (>= 32 chars)");
+  if (!cfg.origins.size) problems.push("ALLOWED_ORIGINS");
+  if (problems.length) throw new Error(`missing/invalid config: ${problems.join(", ")}`);
+  return cfg;
+}
+
+// ---------------------------------------------------------------- bandwidth
+
+/** Shared token bucket; waiters are served FIFO so concurrent transfers split the rate fairly. */
+export class TokenBucket {
+  constructor(rateBytesPerSec) {
+    this.rate = rateBytesPerSec;
+    this.capacity = Math.max(64 * 1024, rateBytesPerSec / 4); // <= 250 ms burst
+    this.tokens = this.capacity;
+    this.last = Date.now();
+    this.waiters = [];
+    this.timer = null;
+  }
+  refill() {
+    const now = Date.now();
+    this.tokens = Math.min(this.capacity, this.tokens + ((now - this.last) / 1000) * this.rate);
+    this.last = now;
+  }
+  take(n) {
+    return new Promise((resolve) => {
+      this.waiters.push({ n: Math.min(n, this.capacity), resolve });
+      this.drain();
+    });
+  }
+  drain() {
+    this.refill();
+    while (this.waiters.length && this.tokens >= this.waiters[0].n) {
+      const w = this.waiters.shift();
+      this.tokens -= w.n;
+      w.resolve();
+    }
+    if (this.waiters.length && !this.timer) {
+      const wait = Math.max(5, ((this.waiters[0].n - this.tokens) / this.rate) * 1000);
+      this.timer = setTimeout(() => { this.timer = null; this.drain(); }, wait);
+    }
+  }
+}
+
+const SLICE = 64 * 1024;
+
+/** Passes exactly `expected` bytes through at the bucket's pace; errors on any other length. */
+function meter(bucket, expected, onProgress) {
+  let seen = 0;
+  return new Transform({
+    async transform(chunk, _enc, done) {
+      seen += chunk.length;
+      if (seen > expected) return done(Object.assign(new Error("part too large"), { status: 400 }));
+      try {
+        for (let off = 0; off < chunk.length; off += SLICE) {
+          const piece = chunk.subarray(off, Math.min(off + SLICE, chunk.length));
+          await bucket.take(piece.length);
+          this.push(piece);
+          onProgress();
+        }
+        done();
+      } catch (e) {
+        done(e);
+      }
+    },
+    flush(done) {
+      if (seen !== expected) return done(Object.assign(new Error("part too short"), { status: 400 }));
+      done();
+    },
+  });
+}
+
+// ---------------------------------------------------------------- admission
+
+export class Slots {
+  constructor(cfg) {
+    this.cfg = cfg;
+    this.active = 0;
+    this.perUser = new Map();
+    this.queue = [];
+  }
+  canRun(user) {
+    return this.active < this.cfg.maxActive && (this.perUser.get(user) || 0) < this.cfg.maxPerUser;
+  }
+  grant(user) {
+    this.active++;
+    this.perUser.set(user, (this.perUser.get(user) || 0) + 1);
+  }
+  /** Resolves with a release function, or rejects with status 503 when busy. */
+  acquire(user) {
+    if (this.canRun(user) && !this.queue.length) {
+      this.grant(user);
+      return Promise.resolve(() => this.release(user));
+    }
+    if (this.queue.length >= this.cfg.maxQueue) return Promise.reject(busy());
+    return new Promise((resolve, reject) => {
+      const entry = { user, resolve, reject, timer: null };
+      entry.timer = setTimeout(() => {
+        this.queue = this.queue.filter((q) => q !== entry);
+        reject(busy());
+      }, this.cfg.queueWaitMs);
+      this.queue.push(entry);
+    });
+  }
+  release(user) {
+    this.active--;
+    const n = (this.perUser.get(user) || 1) - 1;
+    if (n) this.perUser.set(user, n); else this.perUser.delete(user);
+    for (let i = 0; i < this.queue.length; i++) {
+      const q = this.queue[i];
+      if (this.canRun(q.user)) {
+        this.queue.splice(i, 1);
+        clearTimeout(q.timer);
+        this.grant(q.user);
+        q.resolve(() => this.release(q.user));
+        return;
+      }
+    }
+  }
+}
+
+function busy() {
+  return Object.assign(new Error("中转服务器繁忙"), { status: 503, code: "relay_busy" });
+}
+
+// ---------------------------------------------------------------- prepare cache
+
+/** session digest -> { value, exp } ; in-flight lookups are shared (fine in Node). */
+function preparer(cfg) {
+  const cache = new Map();
+  const inflight = new Map();
+  const key = (session) => createHash("sha256").update(session).digest("hex");
+  async function fetchPrepared(session) {
+    const res = await fetch(`${cfg.workerUrl}/api/relay/prepare`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${cfg.secret}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ session }),
+      signal: AbortSignal.timeout(20000),
+    });
+    let data = null;
+    try { data = await res.json(); } catch { /* ignore */ }
+    if (!res.ok) {
+      const status = res.status === 403 ? 403 : res.status === 404 || res.status === 401 ? 500 : 502;
+      throw Object.assign(new Error((data && data.error) || `prepare failed (${res.status})`), { status, code: (data && data.code) || "relay_prepare" });
+    }
+    return data;
+  }
+  return {
+    async get(session) {
+      const k = key(session);
+      const hit = cache.get(k);
+      if (hit && hit.exp * 1000 > Date.now() + 5000) return hit;
+      let p = inflight.get(k);
+      if (!p) {
+        p = fetchPrepared(session).finally(() => inflight.delete(k));
+        inflight.set(k, p);
+      }
+      const value = await p;
+      cache.set(k, value);
+      if (cache.size > 2000) cache.delete(cache.keys().next().value);
+      return value;
+    },
+    forget(session) {
+      cache.delete(key(session));
+    },
+  };
+}
+
+// ---------------------------------------------------------------- multipart
+
+const headerParam = (v) => String(v).replace(/\r/g, "%0D").replace(/\n/g, "%0A").replace(/"/g, "%22");
+
+function multipart(fields, fileName, contentType) {
+  const boundary = `----WopanRelay${randomBytes(12).toString("hex")}`;
+  let head = "";
+  for (const [name, value] of fields) {
+    head += `--${boundary}\r\nContent-Disposition: form-data; name="${headerParam(name)}"\r\n\r\n${value}\r\n`;
+  }
+  head += `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${headerParam(fileName)}"\r\nContent-Type: ${String(contentType).replace(/[\r\n]/g, "")}\r\n\r\n`;
+  return { boundary, head: Buffer.from(head, "utf8"), tail: Buffer.from(`\r\n--${boundary}--\r\n`, "utf8") };
+}
+
+// ---------------------------------------------------------------- server
+
+export function createRelay(cfg) {
+  // 到云盘的长连接复用：抵消偶发的秒级 TCP/TLS 建连耗时。
+  const agents = {
+    "https:": new https.Agent({ keepAlive: true, keepAliveMsecs: 15000, maxSockets: 64, maxFreeSockets: 16 }),
+    "http:": new http.Agent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16 }),
+  };
+  const bucket = new TokenBucket(cfg.rateBytes);
+  const slots = new Slots(cfg);
+  const prep = preparer(cfg);
+  const stats = { ok: 0, failed: 0, busy: 0, bytes: 0 };
+
+  function cors(req, res) {
+    const origin = (req.headers.origin || "").replace(/\/+$/, "");
+    if (origin && cfg.origins.has(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      return true;
+    }
+    return !origin; // non-browser clients (no Origin) are allowed; they still need a valid session
+  }
+
+  function send(res, status, body) {
+    if (res.headersSent) return res.destroy();
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+    res.end(JSON.stringify(body));
+  }
+
+  function fail(req, res, error) {
+    const status = error.status || 502;
+    if (status === 503) stats.busy++; else stats.failed++;
+    if (status >= 500 && status !== 503) console.error(new Date().toISOString(), "part failed:", error.message);
+    send(res, status, { error: error.status ? error.message : "中转失败，请重试", code: error.code || (status === 400 ? "bad_part_size" : "relay_error") });
+    // Stop reading a body we will not use.
+    if (!req.complete) req.once("end", () => {}).resume();
+  }
+
+  async function handlePart(req, res, url) {
+    const session = String(req.headers["x-upload-session"] || "");
+    if (!session || session.length > 4096) throw Object.assign(new Error("缺少上传会话"), { status: 403, code: "bad_upload_session" });
+    const declared = req.headers["content-length"];
+    if (declared === undefined || req.headers["transfer-encoding"]) throw Object.assign(new Error("需要 Content-Length"), { status: 411, code: "length_required" });
+    const info = await prep.get(session);
+    const part = Number(url.searchParams.get("part"));
+    if (!Number.isInteger(part) || part < 1 || part > info.totalPart) throw Object.assign(new Error("分片序号无效"), { status: 400, code: "bad_request" });
+    const expected = part < info.totalPart ? info.partSize : info.fileSize - info.partSize * (info.totalPart - 1);
+    if (Number(declared) !== expected) throw Object.assign(new Error(`分片大小应为 ${expected} 字节`), { status: 400, code: "bad_part_size" });
+
+    let gone = false;
+    req.once("close", () => { if (!req.complete) gone = true; });
+    const release = await slots.acquire(info.user);
+    try {
+      if (gone) throw Object.assign(new Error("client went away"), { status: 499 });
+      const result = await forward(req, info, part, expected);
+      if (result.code !== "0000") {
+        prep.forget(session); // token may have rotated; next part re-prepares
+        throw Object.assign(new Error(`云盘拒绝分片 ${part}：${result.code ?? "未知错误"}`), { status: 502, code: "upstream_rejected" });
+      }
+      stats.ok++;
+      stats.bytes += expected;
+      send(res, 200, { ok: true, partIndex: part, done: part === info.totalPart, via: "relay" });
+    } finally {
+      release();
+    }
+  }
+
+  function forward(req, info, part, size) {
+    return new Promise((resolve, reject) => {
+      const mp = multipart([...info.fields, ["partSize", String(size)], ["partIndex", String(part)]], info.fileName, info.contentType || "application/octet-stream");
+      const target = new URL(info.url);
+      const lib = target.protocol === "https:" ? https : http;
+      let idle = null;
+      const touch = () => {
+        clearTimeout(idle);
+        idle = setTimeout(() => fail2(Object.assign(new Error("传输超时"), { status: 504, code: "relay_timeout" })), cfg.idleMs);
+      };
+      let settled = false;
+      const fail2 = (e) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(idle);
+        upstream.destroy();
+        req.unpipe();
+        reject(e);
+      };
+      const upstream = lib.request(target, {
+        agent: agents[target.protocol],
+        method: "POST",
+        headers: {
+          ...info.headers,
+          "Content-Type": `multipart/form-data; boundary=${mp.boundary}`,
+          "Content-Length": mp.head.length + size + mp.tail.length,
+        },
+        timeout: cfg.idleMs,
+      }, (up) => {
+        const chunks = [];
+        up.on("data", (c) => { if (chunks.length < 64) chunks.push(c); });
+        up.on("end", () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(idle);
+          const text = Buffer.concat(chunks).toString("utf8");
+          if (up.statusCode < 200 || up.statusCode >= 300) return reject(Object.assign(new Error(`云盘返回 HTTP ${up.statusCode}`), { status: 502, code: "upstream" }));
+          try { resolve(JSON.parse(text)); } catch { reject(Object.assign(new Error("云盘响应格式错误"), { status: 502, code: "upstream" })); }
+        });
+      });
+      upstream.on("error", (e) => fail2(Object.assign(new Error(`连接云盘失败：${e.message}`), { status: 502, code: "upstream" })));
+      upstream.on("timeout", () => fail2(Object.assign(new Error("云盘响应超时"), { status: 504, code: "relay_timeout" })));
+      req.on("aborted", () => fail2(Object.assign(new Error("client aborted"), { status: 499 })));
+      touch();
+      upstream.write(mp.head);
+      const m = meter(bucket, size, touch);
+      m.on("error", (e) => fail2(e));
+      m.on("end", () => { if (!settled) upstream.end(mp.tail); });
+      req.pipe(m).pipe(upstream, { end: false });
+    });
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", "http://relay.local");
+    const allowed = cors(req, res);
+    try {
+      if (req.method === "OPTIONS") {
+        if (!allowed) return send(res, 403, { error: "来源不被允许", code: "forbidden_origin" });
+        res.writeHead(204, {
+          "Access-Control-Allow-Methods": "POST, GET",
+          "Access-Control-Allow-Headers": "Content-Type, X-Upload-Session",
+          "Access-Control-Max-Age": "600",
+        });
+        return res.end();
+      }
+      if (!allowed) throw Object.assign(new Error("来源不被允许"), { status: 403, code: "forbidden_origin" });
+      if (req.method === "GET" && url.pathname === "/health") {
+        return send(res, 200, { ok: true, active: slots.active, queued: slots.queue.length, rateMbps: cfg.rateBytes / 125000, parts: stats.ok, failed: stats.failed, busy: stats.busy, bytes: stats.bytes });
+      }
+      if (req.method === "POST" && url.pathname === "/part") return await handlePart(req, res, url);
+      throw Object.assign(new Error("not found"), { status: 404, code: "not_found" });
+    } catch (error) {
+      if (error.status === 499) return res.destroy();
+      fail(req, res, error);
+    }
+  });
+  server.requestTimeout = 0; // long uploads; idle handled per transfer
+  server.headersTimeout = 30000;
+  return { server, bucket, slots, stats };
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) {
+  const cfg = loadConfig();
+  const { server } = createRelay(cfg);
+  server.listen(cfg.port, cfg.host, () => {
+    console.log(`wopan relay on http://${cfg.host}:${server.address().port}  rate=${cfg.rateBytes / 125000}Mbps active<=${cfg.maxActive} perUser<=${cfg.maxPerUser} queue<=${cfg.maxQueue}  origins=${[...cfg.origins].join(",")}`);
+  });
+  const stop = () => server.close(() => process.exit(0));
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+}

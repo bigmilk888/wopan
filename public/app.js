@@ -706,6 +706,12 @@
   // 实测：每个分片单连接约 0.3 MB/s，9 路并发时单片耗时不变，云盘也接受乱序分片。
   const PART_CONCURRENCY = 8;
   const MAX_PARTS_IN_FLIGHT = 8;
+  // 上传中转（可选）：服务器到云盘快得多。每个浏览器最多同时 RELAY_SLOTS 个分片走中转，
+  // 中转不可用或繁忙时暂停 60 秒、改走 Worker。relay.rate 为实测的中转单连接速度（字节/秒）。
+  const RELAY_SLOTS = 6;
+  const savedRelayRate = Number((() => { try { return localStorage.getItem('wopan.relayRate'); } catch (_) { return 0; } })());
+  const relay = { active: 0, downUntil: 0, rate: savedRelayRate > 64 * 1024 && savedRelayRate < 512 * 1024 * 1024 ? savedRelayRate : 1.5 * 1024 * 1024 };
+  const relayUp = (url) => !!url && Date.now() >= relay.downUntil;
   const partSlots = { active: 0, waiters: [] };
   const acquirePartSlot = () => {
     if (partSlots.active < MAX_PARTS_IN_FLIGHT) { partSlots.active++; return Promise.resolve(); }
@@ -855,13 +861,18 @@
     }
   }
 
-  function sendPart(task, session, index, blob, onProgress) {
+  function sendPart(task, session, index, blob, onProgress, relayUrl) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       task.xhrs.add(xhr);
       xhr.onloadend = () => task.xhrs.delete(xhr);
-      xhr.open('POST', `/api/upload/part?part=${index}`);
-      xhr.setRequestHeader('X-Wopan-Request', '1');
+      if (relayUrl) {
+        // 中转只认签名的上传会话，不带 Cookie。
+        xhr.open('POST', `${relayUrl}/part?part=${index}`);
+      } else {
+        xhr.open('POST', `/api/upload/part?part=${index}`);
+        xhr.setRequestHeader('X-Wopan-Request', '1');
+      }
       xhr.setRequestHeader('X-Upload-Session', session);
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
       xhr.upload.onprogress = (e) => onProgress(e.loaded);
@@ -871,7 +882,7 @@
         if (xhr.status >= 200 && xhr.status < 300) resolve(data);
         else {
           const err = new ApiError(xhr.status, (data && data.error) || `分片 ${index} 上传失败（${xhr.status}）`, data && data.code);
-          if (xhr.status === 401) showLogin(err.message);
+          if (xhr.status === 401 && !relayUrl) showLogin(err.message);
           reject(err);
         }
       };
@@ -893,7 +904,7 @@
     let rec = resumeStore.get(task.fp);
     if (!rec) {
       const created = await api('POST', '/api/upload/init', { dir: refOf(dir), fileName: file.name, fileSize: file.size, contentType: file.type || 'application/octet-stream' });
-      rec = { uid: state.user.id, session: created.session, partSize: created.partSize, totalPart: created.totalPart, done: [], name: file.name, size: file.size, dirId: dir.id, dirName: dir.name, created: Date.now() };
+      rec = { uid: state.user.id, session: created.session, partSize: created.partSize, totalPart: created.totalPart, relay: created.relay || null, done: [], name: file.name, size: file.size, dirId: dir.id, dirName: dir.name, created: Date.now() };
       resumeStore.put(task.fp, rec);
     }
     const init = rec;
@@ -907,6 +918,9 @@
     const loaded = new Array(total + 1).fill(0);   // 浏览器已发出的字节（会先进 Cloudflare 边缘缓存）
     const sentAt = new Array(total + 1).fill(0);   // 分片开始发送的时间
     const sizes = new Array(total + 1).fill(0);
+    const viaRelay = new Array(total + 1).fill(false);
+    const relayUrl = init.relay || null;
+    let relayParts = 0;
     const started = Date.now();
     const partBytes = (i) => Math.min(i * init.partSize, file.size) - (i - 1) * init.partSize;
     let doneParts = doneSet.size;
@@ -927,7 +941,7 @@
       let bytes = doneBytes;
       for (let i = 1; i <= total; i++) {
         if (!sentAt[i]) continue;
-        const expected = Math.max(3, sizes[i] / uploads.connRate);
+        const expected = Math.max(viaRelay[i] ? 1 : 3, sizes[i] / (viaRelay[i] ? relay.rate : uploads.connRate));
         bytes += Math.min(loaded[i], sizes[i] * partFraction((now - sentAt[i]) / 1000, expected));
       }
       return bytes;
@@ -939,12 +953,37 @@
       const secs = (Date.now() - started) / 1000;
       const speed = secs >= 2 ? `，${formatSize(Math.max(0, bytes - resumedBytes) / secs)}/s` : '';
       task.bar.style.width = `${pct.toFixed(1)}%`;
-      setTask(task, note || `上传中 ${pct.toFixed(0)}%（已完成 ${doneParts}/${total} 片${speed}）`);
+      const via = relayParts ? `，中转 ${relayParts} 片` : '';
+      setTask(task, note || `上传中 ${pct.toFixed(0)}%（已完成 ${doneParts}/${total} 片${via}${speed}）`);
     };
     const ticker = setInterval(showProgress, 1000);
     const stopped = () => task.cancelled || task.failed;
-    const uploadPart = async (i) => {
-      const blob = file.slice((i - 1) * init.partSize, Math.min(i * init.partSize, file.size));
+    const finishPart = (i, size, secs, isRelay) => {
+      // 只用接近整片大小的分片校准（末尾小分片耗时主要是固定开销）。
+      if (size >= init.partSize / 2) {
+        if (isRelay) {
+          relay.rate = relay.rate * 0.5 + (size / secs) * 0.5;
+          try { localStorage.setItem('wopan.relayRate', String(Math.round(relay.rate))); } catch (_) { /* ignore */ }
+        } else {
+          uploads.connRate = uploads.connRate * 0.5 + (size / secs) * 0.5;
+          try { localStorage.setItem('wopan.connRate', String(Math.round(uploads.connRate))); } catch (_) { /* ignore */ }
+        }
+      }
+      sentAt[i] = 0;
+      loaded[i] = 0;
+      markDone(i);
+      doneBytes += size;
+      doneParts++;
+      if (isRelay) relayParts++;
+      showProgress();
+    };
+    const blobOf = (i) => file.slice((i - 1) * init.partSize, Math.min(i * init.partSize, file.size));
+    // 续传时跳过已完成的分片；云盘在收齐全部分片后合并，与顺序无关。
+    const queue = Array.from({ length: total }, (_, k) => k + 1).filter((i) => !doneSet.has(i));
+
+    // 走 Worker：断网等待、指数退避重试。
+    const workerPart = async (i) => {
+      const blob = blobOf(i);
       await acquirePartSlot();
       try {
         for (let attempt = 0; ; attempt++) {
@@ -961,6 +1000,7 @@
           sizes[i] = blob.size;
           sentAt[i] = Date.now();
           loaded[i] = 0;
+          viaRelay[i] = false;
           try {
             await sendPart(task, init.session, i, blob, (n) => { loaded[i] = n; });
             break;
@@ -976,28 +1016,74 @@
             note = '';
           }
         }
+        finishPart(i, blob.size, Math.max(1, (Date.now() - sentAt[i]) / 1000), false);
       } finally {
         releasePartSlot();
       }
-      const secs = Math.max(1, (Date.now() - sentAt[i]) / 1000);
-      // 只用接近整片大小的分片校准（末尾小分片耗时主要是固定开销）。
-      if (blob.size >= init.partSize / 2) {
-        uploads.connRate = uploads.connRate * 0.5 + (blob.size / secs) * 0.5;
-        try { localStorage.setItem('wopan.connRate', String(Math.round(uploads.connRate))); } catch (_) { /* ignore */ }
-      }
-      sentAt[i] = 0;
-      loaded[i] = 0;
-      markDone(i);
-      doneBytes += blob.size;
-      doneParts++;
-      showProgress();
     };
-    // 云盘单连接很慢（约 0.3 MB/s），所有分片并行发送；云盘在收齐全部分片后合并，与顺序无关。
-    const queue = Array.from({ length: total }, (_, k) => k + 1).filter((i) => !doneSet.has(i));
+
+    // 走中转：连不上或繁忙 → 分片放回队列并暂停中转 60 秒；云盘/中转临时错误 → 放回队列重试；
+    // 会话无效等 4xx → 整个文件失败（走 Worker 也会失败）。返回 false 表示中转暂不可用。
+    const relayPart = async (i) => {
+      const blob = blobOf(i);
+      relay.active++;
+      sizes[i] = blob.size;
+      sentAt[i] = Date.now();
+      loaded[i] = 0;
+      viaRelay[i] = true;
+      try {
+        await sendPart(task, init.session, i, blob, (n) => { loaded[i] = n; }, relayUrl);
+        finishPart(i, blob.size, Math.max(0.5, (Date.now() - sentAt[i]) / 1000), true);
+        return true;
+      } catch (e) {
+        sentAt[i] = 0;
+        loaded[i] = 0;
+        if (stopped() || e.code === 'aborted') throw e;
+        if (e.status && e.status < 500 && e.status !== 429) throw e;
+        queue.unshift(i);
+        if (e.status === 0 || e.status === 503 || e.status === 429 || e.status >= 520) {
+          relay.downUntil = Date.now() + 60000;
+          return false;
+        }
+        await sleep(1000);
+        return true;
+      } finally {
+        relay.active--;
+      }
+    };
+
+    let relayWorkers = 0;
+    const relayLoop = async () => {
+      relayWorkers++;
+      try {
+        while (queue.length && !stopped() && relayUp(relayUrl) && navigator.onLine) {
+          if (relay.active >= RELAY_SLOTS) { await sleep(200); continue; }
+          if (!(await relayPart(queue.shift()))) break;
+        }
+      } finally {
+        relayWorkers--;
+      }
+    };
+    // Worker 单片要几十秒；只有当队列比「中转在这段时间内能传完的片数」还长时才分给 Worker，
+    // 避免文件最后卡在慢的 Worker 分片上。中转不可用时 Worker 全部接手。
+    const workerLoop = async () => {
+      while (queue.length && !stopped()) {
+        if (relayUp(relayUrl) && relayWorkers > 0) {
+          const workerSecs = init.partSize / uploads.connRate;
+          const reserve = Math.ceil((RELAY_SLOTS * relay.rate * workerSecs) / init.partSize);
+          if (queue.length <= reserve) { await sleep(500); continue; }
+        }
+        await workerPart(queue.shift());
+      }
+    };
+
     try {
-      await Promise.all(Array.from({ length: Math.min(PART_CONCURRENCY, queue.length) }, async () => {
-        while (queue.length && !stopped()) await uploadPart(queue.shift());
-      }));
+      while (queue.length && !stopped()) {
+        const pools = [];
+        if (relayUp(relayUrl)) for (let k = 0; k < RELAY_SLOTS; k++) pools.push(relayLoop());
+        for (let k = 0; k < Math.min(PART_CONCURRENCY, queue.length); k++) pools.push(workerLoop());
+        await Promise.all(pools);
+      }
       if (task.cancelled) return;
     } catch (e) {
       task.failed = true;

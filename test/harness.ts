@@ -33,7 +33,7 @@ export interface Harness {
   stop(): Promise<void>;
 }
 
-export async function startHarness(extraVars: Record<string, string> = {}, opts: { dir?: string; keep?: boolean } = {}): Promise<Harness> {
+export async function startHarness(extraVars: Record<string, string> = {}, opts: { dir?: string; keep?: boolean; assets?: string } = {}): Promise<Harness> {
   const mock = new MockWopan();
   await mock.start();
   const dir = opts.dir ?? mkdtempSync(join(tmpdir(), "wopan-test-"));
@@ -45,7 +45,7 @@ export async function startHarness(extraVars: Record<string, string> = {}, opts:
 main = ${JSON.stringify(join(ROOT, "src/index.ts"))}
 compatibility_date = "2026-07-07"
 [assets]
-directory = ${JSON.stringify(join(ROOT, "public"))}
+directory = ${JSON.stringify(opts.assets ?? join(ROOT, "public"))}
 binding = "ASSETS"
 not_found_handling = "none"
 [[durable_objects.bindings]]

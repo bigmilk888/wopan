@@ -1,0 +1,178 @@
+/**
+ * Upload relay (relay/server.mjs) against the real Worker (wrangler dev) and the mock 沃盘:
+ * auth of the prepare endpoint, session/size/origin checks, mixed Worker+relay uploads,
+ * bandwidth cap and busy handling.
+ */
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import { after, before, describe, it } from "node:test";
+// @ts-ignore -- plain ESM module without types
+import { createRelay } from "../relay/server.mjs";
+import { ADMIN, Client, body, startHarness, type Harness } from "./harness.ts";
+
+const SECRET = "relay-secret-0123456789abcdef0123456789";
+const ORIGIN = "https://pan.example.test";
+const PART = 8 * 1024 * 1024;
+const PW = "Str0ng-Test-Password";
+
+let h: Harness;
+let admin: Client;
+const relays: { server: any; url: string; cfg: any; stats: any }[] = [];
+const ref = (it: any) => ({ id: it.id, fid: it.fid, type: it.type, parent: it.parent, cap: it.cap });
+
+async function startRelay(overrides: Record<string, unknown> = {}) {
+  const cfg = {
+    workerUrl: "", secret: SECRET, origins: new Set([ORIGIN]),
+    rateBytes: 1000 * 125000, maxActive: 8, maxPerUser: 8, maxQueue: 16, queueWaitMs: 15000, idleMs: 30000,
+    host: "127.0.0.1", port: 0, ...overrides,
+  };
+  const r = createRelay(cfg);
+  await new Promise<void>((res) => r.server.listen(0, "127.0.0.1", () => res()));
+  const entry = { server: r.server, url: `http://127.0.0.1:${(r.server.address() as AddressInfo).port}`, cfg, stats: r.stats };
+  relays.push(entry);
+  return entry;
+}
+
+let main: Awaited<ReturnType<typeof startRelay>>;
+
+before(async () => {
+  main = await startRelay();
+  h = await startHarness({ RELAY_URL: main.url, RELAY_SECRET: SECRET, WOPAN_ZONE_URL: "" });
+  for (const r of relays) r.cfg.workerUrl = h.base;
+  admin = new Client(h.base);
+  await admin.login(ADMIN.username, ADMIN.password);
+});
+
+after(async () => {
+  for (const r of relays) r.server.close();
+  await h?.stop();
+});
+
+const make = (size: number, seed: number) => {
+  const b = Buffer.alloc(size);
+  for (let i = 0; i < size; i++) b[i] = (i * 37 + seed) & 0xff;
+  return b;
+};
+
+async function init(c: Client, name: string, size: number) {
+  const root = (await body(await c.get("/api/me"))).root;
+  const r = await c.post("/api/upload/init", { dir: ref(root), fileName: name, fileSize: size });
+  assert.equal(r.status, 200, await r.clone().text());
+  return body(r);
+}
+
+const viaRelay = (relayUrl: string, session: string, part: number, data: BodyInit, headers: Record<string, string> = {}, extra: RequestInit = {}) =>
+  fetch(`${relayUrl}/part?part=${part}`, { method: "POST", body: data, headers: { Origin: ORIGIN, "X-Upload-Session": session, "Content-Type": "application/octet-stream", ...headers }, ...extra });
+
+const viaWorker = (c: Client, session: string, part: number, data: Buffer) =>
+  c.req("POST", `/api/upload/part?part=${part}`, { body: data, headers: { "X-Upload-Session": session, "Content-Type": "application/octet-stream" } });
+
+const node = (name: string) => [...h.mock.nodes.values()].find((n) => n.name === name);
+
+describe("上传中转", () => {
+  it("upload/init 返回中转地址", async () => {
+    const s = await init(admin, "probe.bin", 10);
+    assert.equal(s.relay, main.url);
+  });
+
+  it("全部分片走中转（并发、乱序），内容完整，且不消耗 Worker 分片请求", async () => {
+    const size = 2 * PART + 4321;
+    const data = make(size, 1);
+    const s = await init(admin, "relay-all.bin", size);
+    const before = h.mock.state.uploadedParts.length;
+    const slice = (i: number) => data.subarray((i - 1) * PART, Math.min(i * PART, size));
+    const rs = await Promise.all([3, 1, 2].map((i) => viaRelay(main.url, s.session, i, slice(i))));
+    for (const r of rs) assert.equal(r.status, 200, await r.clone().text());
+    assert.equal(rs[0].headers.get("access-control-allow-origin"), ORIGIN);
+    assert.ok(node("relay-all.bin")?.content.equals(data), "内容逐字节一致");
+    assert.equal(h.mock.state.uploadedParts.length - before, 3);
+  });
+
+  it("同一文件一部分走 Worker、一部分走中转，内容完整", async () => {
+    const size = 2 * PART + 99;
+    const data = make(size, 7);
+    const s = await init(admin, "mixed.bin", size);
+    const slice = (i: number) => data.subarray((i - 1) * PART, Math.min(i * PART, size));
+    const [a, b, c] = await Promise.all([viaWorker(admin, s.session, 1, slice(1)), viaRelay(main.url, s.session, 2, slice(2)), viaRelay(main.url, s.session, 3, slice(3))]);
+    for (const r of [a, b, c]) assert.equal(r.status, 200, await r.clone().text());
+    assert.ok(node("mixed.bin")?.content.equals(data));
+  });
+
+  it("prepare 接口：没有或错误的中转密钥 → 401，不返回云盘令牌", async () => {
+    const s = await init(admin, "secret.bin", 10);
+    for (const auth of [undefined, "Bearer wrong-secret-0123456789abcdef0123456789", `Bearer ${SECRET}x`]) {
+      const r = await fetch(`${h.base}/api/relay/prepare`, { method: "POST", headers: { "Content-Type": "application/json", ...(auth ? { Authorization: auth } : {}) }, body: JSON.stringify({ session: s.session }) });
+      assert.equal(r.status, 401);
+      assert.ok(!(await r.text()).includes(h.mock.state.accessToken!));
+    }
+    const ok = await fetch(`${h.base}/api/relay/prepare`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${SECRET}` }, body: JSON.stringify({ session: s.session }) });
+    assert.equal(ok.status, 200);
+    const tampered = s.session.slice(0, -2) + (s.session.endsWith("A") ? "BB" : "AA");
+    const bad = await fetch(`${h.base}/api/relay/prepare`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${SECRET}` }, body: JSON.stringify({ session: tampered }) });
+    assert.equal(bad.status, 403);
+  });
+
+  it("中转校验：会话无效 403、大小不符 400、没有 Content-Length 411、序号越界 400", async () => {
+    const s = await init(admin, "checks.bin", 1000);
+    assert.equal((await viaRelay(main.url, "x.y", 1, Buffer.alloc(1000))).status, 403);
+    assert.equal((await viaRelay(main.url, s.session, 1, Buffer.alloc(999))).status, 400);
+    assert.equal((await viaRelay(main.url, s.session, 1, Buffer.alloc(1001))).status, 400);
+    assert.equal((await viaRelay(main.url, s.session, 2, Buffer.alloc(1000))).status, 400);
+    const stream = new ReadableStream({ start(c) { c.enqueue(new Uint8Array(1000)); c.close(); } });
+    assert.equal((await viaRelay(main.url, s.session, 1, stream as any, {}, { duplex: "half" } as any)).status, 411);
+    assert.equal(node("checks.bin"), undefined, "没有任何内容到达上游");
+  });
+
+  it("跨域：只允许配置的站点", async () => {
+    const pre = await fetch(`${main.url}/part?part=1`, { method: "OPTIONS", headers: { Origin: ORIGIN, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "x-upload-session,content-type" } });
+    assert.equal(pre.status, 204);
+    assert.equal(pre.headers.get("access-control-allow-origin"), ORIGIN);
+    const evil = await fetch(`${main.url}/part?part=1`, { method: "OPTIONS", headers: { Origin: "https://evil.example", "Access-Control-Request-Method": "POST" } });
+    assert.equal(evil.status, 403);
+    assert.equal(evil.headers.get("access-control-allow-origin"), null);
+    const s = await init(admin, "evil.bin", 10);
+    const r = await viaRelay(main.url, s.session, 1, Buffer.alloc(10), { Origin: "https://evil.example" });
+    assert.equal(r.status, 403);
+  });
+
+  it("账号被禁用后，它的上传会话不能再通过中转上传", async () => {
+    const created = await body(await admin.post("/api/admin/users", { username: "relayuser", role: "editor" }));
+    const u = new Client(h.base);
+    await u.login("relayuser", created.password);
+    assert.equal((await u.post("/api/me/password", { oldPassword: created.password, newPassword: PW })).status, 200);
+    const s = await init(u, "disabled.bin", 10);
+    assert.equal((await admin.req("PATCH", `/api/admin/users/${created.user?.id ?? created.id}`, { json: { disabled: true } })).status, 200);
+    await new Promise((r) => setTimeout(r, 200));
+    const r = await viaRelay(main.url, s.session, 1, Buffer.alloc(10));
+    assert.equal(r.status, 403, await r.clone().text());
+  });
+});
+
+describe("中转限速与繁忙", () => {
+  it("总带宽不超过上限（8 Mbps ≈ 1 MB/s）", async () => {
+    const slow = await startRelay({ rateBytes: 8 * 125000 });
+    slow.cfg.workerUrl = h.base;
+    const size = 3 * 1024 * 1024;
+    const s = await init(admin, "throttled.bin", size);
+    const t = Date.now();
+    const r = await viaRelay(slow.url, s.session, 1, make(size, 3));
+    const secs = (Date.now() - t) / 1000;
+    assert.equal(r.status, 200, await r.clone().text());
+    assert.ok(secs >= 2.5, `3 MB 用了 ${secs.toFixed(2)}s，应受 1 MB/s 限制`);
+    assert.ok(node("throttled.bin")?.content.equals(make(size, 3)));
+  });
+
+  it("并发占满且不排队时返回 503 relay_busy（前端据此改走 Worker）", async () => {
+    const tight = await startRelay({ rateBytes: 4 * 125000, maxActive: 1, maxQueue: 0 });
+    tight.cfg.workerUrl = h.base;
+    const size = 1024 * 1024;
+    const s1 = await init(admin, "busy-1.bin", size);
+    const s2 = await init(admin, "busy-2.bin", size);
+    const first = viaRelay(tight.url, s1.session, 1, make(size, 1));
+    await new Promise((r) => setTimeout(r, 300));
+    const second = await viaRelay(tight.url, s2.session, 1, make(size, 2));
+    assert.equal(second.status, 503);
+    assert.equal((await second.json()).code, "relay_busy");
+    assert.equal((await first).status, 200);
+  });
+});

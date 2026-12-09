@@ -49,6 +49,22 @@ export interface WopanItem {
   createTime: string;
 }
 
+export interface UploadPrepareInput {
+  directoryId: string;
+  fileName: string;
+  fileSize: number;
+  uniqueId: string;
+  totalPart: number;
+  batchNo: string;
+}
+
+export interface PreparedUpload {
+  url: string;
+  headers: Record<string, string>;
+  /** Multipart fields in upstream order, without partSize / partIndex / file. */
+  fields: [string, string][];
+}
+
 export interface UploadPartInput {
   directoryId: string;
   fileName: string;
@@ -275,12 +291,13 @@ export class WopanClient {
   }
 
   /** Uploads a single part to upload2C. Returns the upstream JSON of that part. */
-  async uploadPart(input: UploadPartInput): Promise<JsonObject> {
-    let accessToken: string;
-    let url: string;
-    let encryptedInfo: string;
+  /**
+   * Everything 沃盘 needs for the parts of one upload except the bytes: the upload2C URL and the
+   * multipart fields (incl. the access token, so this must never reach a browser).
+   */
+  async prepareUpload(input: UploadPrepareInput): Promise<PreparedUpload> {
     try {
-      accessToken = await this.tokens.get();
+      const accessToken = await this.tokens.get();
       const fileInfo: JsonObject = {
         spaceType: this.config.spaceType,
         directoryId: input.directoryId,
@@ -290,28 +307,35 @@ export class WopanClient {
         fileType: fileType(input.fileName),
       };
       if (this.config.spaceType === "1") fileInfo.familyId = this.config.familyId;
-      url = `${await this.uploadBaseUrl(accessToken)}/openapi/client/upload2C`;
-      encryptedInfo = await encryptWithKey(tokenKey(accessToken), fileInfo);
+      const url = `${await this.uploadBaseUrl(accessToken)}/openapi/client/upload2C`;
+      const encryptedInfo = await encryptWithKey(tokenKey(accessToken), fileInfo);
+      return {
+        url,
+        headers: commonHeaders(),
+        fields: [
+          ["uniqueId", input.uniqueId],
+          ["accessToken", accessToken],
+          ["fileName", input.fileName],
+          ["psToken", "undefined"],
+          ["fileSize", String(input.fileSize)],
+          ["totalPart", String(input.totalPart)],
+          ["channel", CHANNEL_WOCLOUD],
+          ["directoryId", input.directoryId],
+          ["fileInfo", encryptedInfo],
+        ],
+      };
     } catch (error) {
       if (error instanceof HttpError) throw error;
-      console.error("upload prepare failed", input.partIndex, describeError(error));
-      throw new HttpError(502, `分片 ${input.partIndex} 上传准备失败，请重试`, "upload_prepare");
+      console.error("upload prepare failed", describeError(error));
+      throw new HttpError(502, "上传准备失败，请重试", "upload_prepare");
     }
+  }
 
+  async uploadPart(input: UploadPartInput): Promise<JsonObject> {
+    const prepared = await this.prepareUpload(input);
+    const url = prepared.url;
     const multipart = buildMultipart(
-      [
-        ["uniqueId", input.uniqueId],
-        ["accessToken", accessToken],
-        ["fileName", input.fileName],
-        ["psToken", "undefined"],
-        ["fileSize", String(input.fileSize)],
-        ["totalPart", String(input.totalPart)],
-        ["channel", CHANNEL_WOCLOUD],
-        ["directoryId", input.directoryId],
-        ["fileInfo", encryptedInfo],
-        ["partSize", String(input.size)],
-        ["partIndex", String(input.partIndex)],
-      ],
+      [...prepared.fields, ["partSize", String(input.size)], ["partIndex", String(input.partIndex)]],
       { field: "file", fileName: input.fileName, contentType: input.contentType || "application/octet-stream" },
     );
     const headers = { ...commonHeaders(), "Content-Type": `multipart/form-data; boundary=${multipart.boundary}` };

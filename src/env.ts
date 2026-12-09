@@ -22,6 +22,11 @@ export interface Env {
   /** Default validity of file-bed links in days. Unset = 30. Explicit 0 = never expire. */
   BED_LINK_TTL_DAYS?: string;
 
+  /** Public https origin of the optional upload relay (e.g. https://up.example.com). */
+  RELAY_URL?: string;
+  /** Shared secret (>= 32 chars) the relay uses to call /api/relay/prepare. */
+  RELAY_SECRET?: string;
+
   CONTROL: DurableObjectNamespace<ControlPlane>;
   ASSETS: Fetcher;
 }
@@ -60,4 +65,18 @@ export function bedLinkTtlDays(env: Env): number {
 
 export function control(env: Env): DurableObjectStub<ControlPlane> {
   return env.CONTROL.get(env.CONTROL.idFromName("control-plane-v1"));
+}
+
+/** Upload relay settings, or null when the relay is not configured (or misconfigured). */
+export function relayConfig(env: Env): { url: string; secret: string } | null {
+  const url = (env.RELAY_URL || "").trim().replace(/\/+$/, "");
+  const secret = (env.RELAY_SECRET || "").trim();
+  if (!url || secret.length < 32) return null;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:" && u.hostname !== "127.0.0.1" && u.hostname !== "localhost") return null;
+    return { url: u.origin, secret };
+  } catch {
+    return null;
+  }
 }

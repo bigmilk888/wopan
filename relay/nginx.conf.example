@@ -1,0 +1,11 @@
+# 不用 Caddy、已有 nginx 时，在 server { listen 443 ssl; server_name up.example.com; ... } 里加：
+location / {
+    client_max_body_size 9m;
+    proxy_request_buffering off;   # 边收边转，不落盘
+    proxy_buffering off;
+    proxy_http_version 1.1;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+    proxy_set_header Host $host;
+    proxy_pass http://127.0.0.1:8790;
+}

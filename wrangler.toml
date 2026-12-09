@@ -27,6 +27,8 @@ WOPAN_ZONE_URL = "https://tjupload.pan.wo.cn"
 # 0 = 个人空间，1 = 家庭空间（需同时配置 WOPAN_FAMILY_ID）。
 WOPAN_SPACE_TYPE = "0"
 WOPAN_FAMILY_ID = ""
+# 上传中转（relay/，部署在 RackNerd，经 Cloudflare 代理）。删掉这一行并重新部署即可只走 Worker。
+RELAY_URL = "https://upload.pige.ink"
 # 会话有效期（小时）、文件床链接默认有效期（天）。0 = 永久，缺省按 30 天。
 SESSION_TTL_HOURS = "12"
 BED_LINK_TTL_DAYS = "30"
@@ -36,6 +38,9 @@ BED_LINK_TTL_DAYS = "30"
 #   wrangler secret put ADMIN_PASSWORD    # >= 12 位，初始管理员密码；修改它会重置管理员密码
 #   wrangler secret put WOPAN_ACCESS_TOKEN   # 可选，也可在界面用短信登录
 #   wrangler secret put WOPAN_REFRESH_TOKEN  # 可选
+#   wrangler secret put RELAY_SECRET      # 可选，启用上传中转时与中转服务器 .env 中相同（>= 32 字符）
+# 启用上传中转还需在 [vars] 中设置 RELAY_URL = "https://up.example.com"，
+# 并把该地址加入 public/_headers 的 connect-src。详见 relay/README.md。
 
 # Placement measured on 2026-12-10 (64MB, 8 parallel 8MB parts to tjupload.pan.wo.cn):
 #   default / SJC: 26–28 s per part   targeted hostname: stayed local-SJC

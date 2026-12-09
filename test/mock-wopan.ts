@@ -54,6 +54,8 @@ export class MockWopan {
   state: MockState;
   refreshDelayMs = 80;
   zoneDelayMs = 0;
+  /** Simulated upstream speed (bytes/s) for parts sent by the Worker (boundary ----WopanWorker); 0 = instant. */
+  workerUploadRate = 0;
   private seq = 1000;
 
   constructor(initialAccess = newToken("acc"), initialRefresh = newToken("ref")) {
@@ -185,6 +187,9 @@ export class MockWopan {
       // Be as strict as a real upstream may be: a fixed-length body is required.
       if (!req.headers["content-length"] || req.headers["transfer-encoding"]) return this.send(res, { code: "1411", msg: "content-length required" });
       const raw = await this.body(req);
+      if (this.workerUploadRate && String(req.headers["content-type"]).includes("----WopanWorker")) {
+        await new Promise((r) => setTimeout(r, (raw.length / this.workerUploadRate) * 1000));
+      }
       if (raw.length !== Number(req.headers["content-length"])) return this.send(res, { code: "1400", msg: "length mismatch" });
       const form = await new Request("http://x/", { method: "POST", headers: { "content-type": String(req.headers["content-type"]) }, body: raw }).formData();
       const token = String(form.get("accessToken"));

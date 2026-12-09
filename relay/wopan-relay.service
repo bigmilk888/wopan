@@ -1,0 +1,18 @@
+# 不用 Docker 时：cp wopan-relay.service /etc/systemd/system/ && systemctl enable --now wopan-relay
+[Unit]
+Description=wopan upload relay
+After=network-online.target
+
+[Service]
+EnvironmentFile=/opt/wopan-relay/.env
+Environment=HOST=127.0.0.1 PORT=8790
+ExecStart=/usr/bin/node /opt/wopan-relay/server.mjs
+Restart=always
+DynamicUser=yes
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
