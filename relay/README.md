@@ -32,15 +32,30 @@ Worker 约 0.3 MB/s），但有总带宽上限；前端按实测速度自动分�
 ## 流量用完 / 中转不可用
 
 - 中转按「进 + 出」统计本月流量，存在 `/var/lib/wopan-relay/usage.json`（重启不丢）；`.env` 里设 `RELAY_MONTHLY_GB`（建议设为服务商额度的 90%）
-  和 `RELAY_QUOTA_RESET_DAY`。到上限后 `/part` 直接返回 503 `relay_quota`（不读请求体，不再消耗流量），`/health` 的 `usage` 可查看用量。
+  和 `RELAY_QUOTA_RESET_DAY`。到上限后 `/part` 返回 503 `relay_quota`，带密钥访问 `/health` 的 `usage` 可查看用量。
 - 前端：收到 `relay_quota` 暂停中转 6 小时；连不上（服务器被停机、Cloudflare 52x）按 60 秒 → 5 分钟 → 30 分钟 → 2 小时逐级暂停；
   中转单连接比 Worker 还慢（被限速）暂停 10 分钟。暂停状态存在浏览器本地，刷新页面仍有效。
 - 中转暂停期间全部走 Worker，Worker 并发从 8 提高到 12（实测约 2.2–2.9 MB/s），进度显示暂停原因。
 - 彻底停用中转：删掉 `wrangler.toml` 的 `RELAY_URL` 并重新部署。
 
+## 接口与鉴权
+
+| 接口 | 鉴权 |
+|---|---|
+| `POST /part` | 需要 Worker 签发的上传会话（`X-Upload-Session`），中转用 `RELAY_SECRET` 向 Worker 校验；格式不对的直接拒绝，被拒过的会话 10 分钟内不再询问 Worker；同一 IP 10 分钟内 20 次无效会话封 10 分钟（429） |
+| `POST /speedtest` | `Authorization: Bearer <RELAY_SECRET>`，否则 404 |
+| `GET /health` | 公开只返回 `{"ok":true}`；带密钥返回并发、用量等详情 |
+| 其他路径 | 404 |
+
+服务器上查看用量：
+
+```bash
+curl -s -H "Authorization: Bearer $(sed -n 's/^RELAY_SECRET=//p' /opt/wopan-relay/.env)" 127.0.0.1:8790/health
+```
+
 ## 测速
 
-`bash relay/speedtest.sh` 测「本机 → 中转」的上传速度（单连接 3 次 + 6 路并发）。中转的 `/speedtest` 只接收并丢弃数据
+`RELAY_SSH=root@<服务器IP> bash relay/speedtest.sh` 测「本机 → 中转」的上传速度（单连接 3 次 + 6 路并发）。中转的 `/speedtest` 只接收并丢弃数据
 （每次 ≤ 8 MiB、最多 8 个并发），不转发给联通。
 
 ## 部署（Docker）

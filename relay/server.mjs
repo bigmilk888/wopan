@@ -26,7 +26,7 @@
  *   RELAY_USAGE_FILE     where the monthly counter is kept (default $STATE_DIRECTORY/usage.json)
  *   HOST / PORT          listen address (default 127.0.0.1:8790; put a TLS proxy such as Caddy in front)
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -254,17 +254,52 @@ function preparer(cfg) {
     }
     return data;
   }
+  // 防滥用：伪造的会话不会每次都去问 Worker。
+  const rejected = new Map();   // 会话哈希 → 过期时间（被 Worker 拒绝过的会话，10 分钟内直接拒绝）
+  const badIps = new Map();     // IP → { n, since, until }（10 分钟内 20 次无效会话 → 封 10 分钟）
+  const WINDOW = 10 * 60e3;
+  const badSession = () => Object.assign(new Error("上传会话无效"), { status: 403, code: "bad_upload_session" });
+  const blockedError = () => Object.assign(new Error("无效请求过多，请稍后再试"), { status: 429, code: "rate_limited" });
+  function strike(ip) {
+    const now = Date.now();
+    let b = badIps.get(ip);
+    if (!b || now - b.since > WINDOW) b = { n: 0, since: now, until: 0 };
+    b.n++;
+    if (b.n >= 20) b.until = now + WINDOW;
+    badIps.set(ip, b);
+    if (badIps.size > 10000) badIps.delete(badIps.keys().next().value);
+  }
   return {
-    async get(session) {
+    checkIp(ip) {
+      const b = badIps.get(ip);
+      if (b && b.until > Date.now()) throw blockedError();
+    },
+    async get(session, ip = "") {
+      this.checkIp(ip);
+      // Worker 签发的会话格式：base64url 正文 + "." + base64url 签名；格式不对的不必问 Worker。
+      if (!/^[A-Za-z0-9_-]{16,4000}\.[A-Za-z0-9_-]{20,100}$/.test(session)) { strike(ip); throw badSession(); }
       const k = key(session);
       const hit = cache.get(k);
       if (hit && hit.exp * 1000 > Date.now() + 5000) return hit;
+      const no = rejected.get(k);
+      if (no && no > Date.now()) { strike(ip); throw badSession(); }
       let p = inflight.get(k);
       if (!p) {
+        if (inflight.size >= 32) throw Object.assign(new Error("中转繁忙"), { status: 503, code: "relay_busy" });
         p = fetchPrepared(session).finally(() => inflight.delete(k));
         inflight.set(k, p);
       }
-      const value = await p;
+      let value;
+      try {
+        value = await p;
+      } catch (e) {
+        if (e.status === 403) {
+          rejected.set(k, Date.now() + WINDOW);
+          if (rejected.size > 5000) rejected.delete(rejected.keys().next().value);
+          strike(ip);
+        }
+        throw e;
+      }
       cache.set(k, value);
       if (cache.size > 2000) cache.delete(cache.keys().next().value);
       return value;
@@ -305,6 +340,18 @@ export function createRelay(cfg) {
   saver.unref?.();
   const stats = { ok: 0, failed: 0, busy: 0, bytes: 0 };
 
+  // 只有 Cloudflare 能连到 443（防火墙限制），所以 CF-Connecting-IP 可信。
+  const clientIp = (req) => String(req.headers["cf-connecting-ip"] || req.socket.remoteAddress || "").slice(0, 64);
+  const secretBuf = Buffer.from(cfg.secret);
+  // 管理接口（测速、详细状态）需要 Authorization: Bearer <RELAY_SECRET>
+  function isAdmin(req) {
+    const m = /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || ""));
+    if (!m) return false;
+    const got = Buffer.from(m[1].trim());
+    return got.length === secretBuf.length && timingSafeEqual(got, secretBuf);
+  }
+  const adminOnly = () => Object.assign(new Error("not found"), { status: 404, code: "not_found" });
+
   function cors(req, res) {
     const origin = (req.headers.origin || "").replace(/\/+$/, "");
     if (origin && cfg.origins.has(origin)) {
@@ -328,8 +375,10 @@ export function createRelay(cfg) {
     if (status >= 500 && status !== 503) console.error(new Date().toISOString(), "part failed:", error.message);
     send(res, status, { error: error.status ? error.message : "中转失败，请重试", code: error.code || (status === 400 ? "bad_part_size" : "relay_error") });
     // Stop reading a body we will not use. Over quota: close instead of draining, so no more traffic is spent.
+    // 伪造会话 / 被封 IP / 未知路径：回完错误就断开，不读请求体，不浪费流量。
+    // 其他错误（含流量用完）读完请求体再回，保证浏览器拿到错误码（否则只看到连接被重置）。
     if (!req.complete) {
-      if (error.code === "relay_quota") res.once("finish", () => req.destroy());
+      if (status === 403 || status === 404 || status === 429) res.once("finish", () => req.destroy());
       else req.once("end", () => {}).resume();
     }
   }
@@ -340,7 +389,7 @@ export function createRelay(cfg) {
     if (!session || session.length > 4096) throw Object.assign(new Error("缺少上传会话"), { status: 403, code: "bad_upload_session" });
     const declared = req.headers["content-length"];
     if (declared === undefined || req.headers["transfer-encoding"]) throw Object.assign(new Error("需要 Content-Length"), { status: 411, code: "length_required" });
-    const info = await prep.get(session);
+    const info = await prep.get(session, clientIp(req));
     const part = Number(url.searchParams.get("part"));
     if (!Number.isInteger(part) || part < 1 || part > info.totalPart) throw Object.assign(new Error("分片序号无效"), { status: 400, code: "bad_request" });
     const expected = part < info.totalPart ? info.partSize : info.fileSize - info.partSize * (info.totalPart - 1);
@@ -420,6 +469,7 @@ export function createRelay(cfg) {
   // 测「客户端 → 中转」这一段的上传速度：读取并丢弃请求体（≤ 8 MiB），不转发、不占上传名额。
   let speedtests = 0;
   function speedtest(req, res) {
+    if (!isAdmin(req)) throw adminOnly();
     const declared = Number(req.headers["content-length"]);
     if (!Number.isFinite(declared) || declared <= 0 || declared > 8 * 1024 * 1024) {
       throw Object.assign(new Error("测速数据需为 1 字节到 8 MiB，并带 Content-Length"), { status: 400, code: "bad_request" });
@@ -457,6 +507,7 @@ export function createRelay(cfg) {
       }
       if (!allowed) throw Object.assign(new Error("来源不被允许"), { status: 403, code: "forbidden_origin" });
       if (req.method === "GET" && url.pathname === "/health") {
+        if (!isAdmin(req)) return send(res, 200, { ok: true }); // 公开只告诉「活着」，详细状态需要密钥
         return send(res, 200, { ok: true, active: slots.active, queued: slots.queue.length, rateMbps: cfg.rateBytes / 125000, parts: stats.ok, failed: stats.failed, busy: stats.busy, bytes: stats.bytes, usage });
       }
       if (req.method === "POST" && url.pathname === "/part") return await handlePart(req, res, url);

@@ -179,7 +179,7 @@ describe("中转限速与繁忙", () => {
     assert.equal((await first).status, 200);
   });
 
-  it("月流量：按进+出统计并写盘，达到上限后返回 503 relay_quota（不读请求体），重启后仍保留", async () => {
+  it("月流量：按进+出统计并写盘，达到上限后返回 503 relay_quota，重启后仍保留", async () => {
     const usageFile = join(mkdtempSync(join(tmpdir(), "relay-usage-")), "usage.json");
     const size = 1024 * 1024;
     // 上限 3 MB：一片 1 MB 记 2 MB（进+出），第二片前已用 2 MB < 3 MB 仍可传，之后 4 MB ≥ 3 MB 拒收
@@ -191,7 +191,7 @@ describe("中转限速与繁忙", () => {
     const third = await viaRelay(q.url, files[2].session, 1, make(size, 3));
     assert.equal(third.status, 503);
     assert.equal((await third.json()).code, "relay_quota");
-    const health = await (await fetch(`${q.url}/health`)).json();
+    const health = await (await fetch(`${q.url}/health`, { headers: { Authorization: `Bearer ${SECRET}` } })).json();
     assert.equal(health.usage.exceeded, true);
     assert.equal(health.usage.usedBytes, 4 * size, "两片各 1 MB，进+出共 4 MB；被拒的第三片不计");
     await new Promise<void>((r) => q.server.close(() => r()));
@@ -200,6 +200,43 @@ describe("中转限速与繁忙", () => {
     const again = new Usage({ monthlyBytes: 3e6, resetDay: 1, usageFile });
     assert.equal(again.bytes, 4 * size, "重启后读回本月用量");
     assert.ok(again.exceeded());
+  });
+
+  it("鉴权：测速和详细状态需要中转密钥，公开 /health 只返回 ok", async () => {
+    const data = Buffer.alloc(64 * 1024);
+    const noAuth = await fetch(`${main.url}/speedtest`, { method: "POST", body: data });
+    assert.equal(noAuth.status, 404);
+    const wrong = await fetch(`${main.url}/speedtest`, { method: "POST", body: data, headers: { Authorization: `Bearer ${SECRET.slice(0, -1)}x` } });
+    assert.equal(wrong.status, 404);
+    const ok = await fetch(`${main.url}/speedtest`, { method: "POST", body: data, headers: { Authorization: `Bearer ${SECRET}` } });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await (await fetch(`${main.url}/health`)).json(), { ok: true });
+    const full = await (await fetch(`${main.url}/health`, { headers: { Authorization: `Bearer ${SECRET}` } })).json();
+    assert.ok("usage" in full && "active" in full);
+  });
+
+  it("防滥用：格式不对的会话不问 Worker 直接 403；同一 IP 无效会话过多被封 429，其他 IP 不受影响", async () => {
+    const r = await startRelay({});
+    r.cfg.workerUrl = "http://127.0.0.1:9"; // 若去问 Worker 会得到 502，而不是 403
+    const ip = { "CF-Connecting-IP": "203.0.113.7" };
+    for (let k = 0; k < 20; k++) {
+      const res = await viaRelay(r.url, `garbage-${k}`, 1, Buffer.alloc(10), ip);
+      assert.equal(res.status, 403);
+    }
+    const blocked = await viaRelay(r.url, "x".repeat(40) + "." + "y".repeat(43), 1, Buffer.alloc(10), ip);
+    assert.equal(blocked.status, 429);
+    const other = await viaRelay(r.url, "bad", 1, Buffer.alloc(10), { "CF-Connecting-IP": "203.0.113.8" });
+    assert.equal(other.status, 403);
+  });
+
+  it("防滥用：Worker 拒绝过的会话 10 分钟内不再重复询问 Worker", async () => {
+    const s = await init(admin, "neg.bin", 1000);
+    const forged = s.session.slice(0, -2) + (s.session.endsWith("A") ? "BB" : "AA");
+    const r = await startRelay({});
+    r.cfg.workerUrl = h.base;
+    assert.equal((await viaRelay(r.url, forged, 1, Buffer.alloc(1000))).status, 403);
+    r.cfg.workerUrl = "http://127.0.0.1:9";
+    assert.equal((await viaRelay(r.url, forged, 1, Buffer.alloc(1000))).status, 403, "第二次没有再问 Worker（否则是 502）");
   });
 
   it("月流量：到重置日换新周期", () => {
