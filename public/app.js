@@ -312,12 +312,14 @@
   }
 
   // ------------------------------------------------------------------ formatting
-  function formatSize(n) {
+  // floor: 余量类数字往下取，避免 1.896 TB 显示成 1.9 TB
+  function formatSize(n, floor = false) {
     if (!Number.isFinite(n) || n <= 0) return n === 0 ? '0 B' : '-';
     const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
     let i = 0;
     while (n >= 1000 && i < units.length - 1) { n /= 1024; i++; }
-    const num = n.toFixed(i === 0 ? 0 : n >= 100 ? 0 : n >= 10 ? 1 : 2);
+    const d = i === 0 ? 0 : n >= 100 ? 0 : n >= 10 ? 1 : 2;
+    const num = (floor ? Math.floor(n * 10 ** d) / 10 ** d : n).toFixed(d);
     return `${num.includes('.') ? num.replace(/\.?0+$/, '') : num} ${units[i]}`;
   }
   const formatRate = (bps) => `${formatSize(Math.max(0, bps))}/s`;
@@ -615,7 +617,7 @@
     const unlimited = !t.quotaBytes;
     const left = unlimited ? 0 : t.remainingBytes;
     const pct = unlimited ? 100 : Math.max(0, Math.min(100, (left / t.quotaBytes) * 100));
-    $('trafficLeft').textContent = unlimited ? '不限量' : formatSize(left);
+    $('trafficLeft').textContent = unlimited ? '不限量' : formatSize(left, true);
     $('trafficQuota').textContent = unlimited ? '' : `/ ${formatSize(t.quotaBytes)}`;
     const fill = $('trafficBar');
     fill.style.width = `${pct.toFixed(2)}%`;
@@ -625,7 +627,7 @@
     trafficLabel.replaceChildren(h('div', null, unlimited ? '∞' : `${pctText(pct)}%`, h('small', { text: '剩余' })));
     $('trafficUsed').textContent = `已用 ${formatSize(t.usedBytes)} · ${resetText(t)}重置`;
     $('trafficUsed').title = '按服务器进出双向流量统计';
-    $('sideTrafficText').textContent = unlimited ? '不限量' : formatSize(left);
+    $('sideTrafficText').textContent = unlimited ? '不限量' : formatSize(left, true);
     $('sideTrafficFoot').textContent = unlimited ? `本月已用 ${formatSize(t.usedBytes)}` : `剩余 · 共 ${formatSize(t.quotaBytes)}`;
     const bar = $('sideTrafficBar');
     bar.style.width = `${pct.toFixed(1)}%`;
@@ -2203,7 +2205,7 @@
       ['状态', h('span', { class: `status-pill ${pills[st.key] || 'warn'}`, text: st.chip || '—' })],
       ['本月额度', t.quotaBytes ? formatSize(t.quotaBytes) : t.configured && t.available ? '不限量' : '—'],
       ['本月已用（进出双向）', t.available ? formatSize(t.usedBytes) : '—'],
-      ['当月余量', t.available && t.quotaBytes ? formatSize(t.remainingBytes) : '—'],
+      ['当月余量', t.available && t.quotaBytes ? formatSize(t.remainingBytes, true) : '—'],
       ['重置时间', reset ? `${reset.getUTCFullYear()} 年 ${reset.getUTCMonth() + 1} 月 ${reset.getUTCDate()} 日（每月 ${t.resetDay} 日）` : '—'],
       ['本机状态', Date.now() < relay.downUntil ? `${relay.reason || '暂停'}，${formatDuration((relay.downUntil - Date.now()) / 1000)}后重试` : '正常'],
     ];
