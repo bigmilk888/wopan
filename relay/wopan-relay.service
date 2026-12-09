@@ -9,6 +9,7 @@ Environment=HOST=127.0.0.1 PORT=8790
 ExecStart=/usr/bin/node /opt/wopan-relay/server.mjs
 Restart=always
 DynamicUser=yes
+StateDirectory=wopan-relay
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

@@ -29,6 +29,15 @@ Worker 约 0.3 MB/s），但有总带宽上限；前端按实测速度自动分�
 - 分配规则：Worker 单片约 30 秒，中转单片约 2–3 秒，前端只在队列长于「Worker 一片时间内中转能传完的片数」时才分片给 Worker，
   所以几百 MB 以内的文件通常全部走中转；中转繁忙/故障时自动改走 Worker，暂停 60 秒后重新接入。
 
+## 流量用完 / 中转不可用
+
+- 中转按「进 + 出」统计本月流量，存在 `/var/lib/wopan-relay/usage.json`（重启不丢）；`.env` 里设 `RELAY_MONTHLY_GB`（建议设为服务商额度的 90%）
+  和 `RELAY_QUOTA_RESET_DAY`。到上限后 `/part` 直接返回 503 `relay_quota`（不读请求体，不再消耗流量），`/health` 的 `usage` 可查看用量。
+- 前端：收到 `relay_quota` 暂停中转 6 小时；连不上（服务器被停机、Cloudflare 52x）按 60 秒 → 5 分钟 → 30 分钟 → 2 小时逐级暂停；
+  中转单连接比 Worker 还慢（被限速）暂停 10 分钟。暂停状态存在浏览器本地，刷新页面仍有效。
+- 中转暂停期间全部走 Worker，Worker 并发从 8 提高到 12（实测约 2.2–2.9 MB/s），进度显示暂停原因。
+- 彻底停用中转：删掉 `wrangler.toml` 的 `RELAY_URL` 并重新部署。
+
 ## 测速
 
 `bash relay/speedtest.sh` 测「本机 → 中转」的上传速度（单连接 3 次 + 6 路并发）。中转的 `/speedtest` 只接收并丢弃数据

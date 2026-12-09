@@ -5,9 +5,12 @@
  */
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 // @ts-ignore -- plain ESM module without types
-import { createRelay } from "../relay/server.mjs";
+import { Usage, createRelay } from "../relay/server.mjs";
 import { ADMIN, Client, body, startHarness, type Harness } from "./harness.ts";
 
 const SECRET = "relay-secret-0123456789abcdef0123456789";
@@ -174,5 +177,35 @@ describe("中转限速与繁忙", () => {
     assert.equal(second.status, 503);
     assert.equal((await second.json()).code, "relay_busy");
     assert.equal((await first).status, 200);
+  });
+
+  it("月流量：按进+出统计并写盘，达到上限后返回 503 relay_quota（不读请求体），重启后仍保留", async () => {
+    const usageFile = join(mkdtempSync(join(tmpdir(), "relay-usage-")), "usage.json");
+    const size = 1024 * 1024;
+    // 上限 3 MB：一片 1 MB 记 2 MB（进+出），第二片前已用 2 MB < 3 MB 仍可传，之后 4 MB ≥ 3 MB 拒收
+    const q = await startRelay({ monthlyBytes: 3e6, resetDay: 1, usageFile });
+    q.cfg.workerUrl = h.base;
+    const files = await Promise.all([1, 2, 3].map((k) => init(admin, `quota-${k}.bin`, size)));
+    assert.equal((await viaRelay(q.url, files[0].session, 1, make(size, 1))).status, 200);
+    assert.equal((await viaRelay(q.url, files[1].session, 1, make(size, 2))).status, 200);
+    const third = await viaRelay(q.url, files[2].session, 1, make(size, 3));
+    assert.equal(third.status, 503);
+    assert.equal((await third.json()).code, "relay_quota");
+    const health = await (await fetch(`${q.url}/health`)).json();
+    assert.equal(health.usage.exceeded, true);
+    assert.equal(health.usage.usedBytes, 4 * size, "两片各 1 MB，进+出共 4 MB；被拒的第三片不计");
+    await new Promise<void>((r) => q.server.close(() => r()));
+    const saved = JSON.parse(readFileSync(usageFile, "utf8"));
+    assert.equal(saved.bytes, 4 * size);
+    const again = new Usage({ monthlyBytes: 3e6, resetDay: 1, usageFile });
+    assert.equal(again.bytes, 4 * size, "重启后读回本月用量");
+    assert.ok(again.exceeded());
+  });
+
+  it("月流量：到重置日换新周期", () => {
+    const u = new Usage({ monthlyBytes: 1e9, resetDay: 15, usageFile: "" });
+    assert.equal(u.periodOf(new Date(Date.UTC(2026, 11, 14))), "2026-11");
+    assert.equal(u.periodOf(new Date(Date.UTC(2026, 11, 15))), "2026-12");
+    assert.equal(u.periodOf(new Date(Date.UTC(2026, 0, 3))), "2025-12");
   });
 });

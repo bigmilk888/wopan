@@ -732,23 +732,61 @@
   const uploads = { queue: [], active: 0, max: 3, reloadTimer: null, running: new Set(), connRate: savedRate > 16 * 1024 && savedRate < 64 * 1024 * 1024 ? savedRate : 0.2 * 1024 * 1024 };
   // 单个文件同时上传的分片数，以及所有文件合计同时在传的分片上限。
   // 实测：每个分片单连接约 0.3 MB/s，9 路并发时单片耗时不变，云盘也接受乱序分片。
-  const PART_CONCURRENCY = 8;
-  const MAX_PARTS_IN_FLIGHT = 8;
-  // 上传中转（可选）：服务器到云盘快得多。每个浏览器最多同时 RELAY_SLOTS 个分片走中转，
-  // 中转不可用或繁忙时暂停 60 秒、改走 Worker。relay.rate 为实测的中转单连接速度（字节/秒）。
+  // Worker 并发：有中转时 8 片；中转不可用（未配置、暂停、流量用完）时全走 Worker，提高到 12 片。
+  const PART_CONCURRENCY = 12;
+  const WORKER_SLOTS_WITH_RELAY = 8;
+  const WORKER_SLOTS_ALONE = 12;
+  // 上传中转（可选）：服务器到云盘快得多。每个浏览器最多同时 RELAY_SLOTS 个分片走中转。
+  // relay.rate 为实测的中转单连接速度（字节/秒）。暂停状态记在本机，刷新页面后仍然有效。
   const RELAY_SLOTS = 6;
+  const RELAY_DOWN_KEY = 'wopan.relayDown';
   const savedRelayRate = Number((() => { try { return localStorage.getItem('wopan.relayRate'); } catch (_) { return 0; } })());
-  const relay = { active: 0, downUntil: 0, rate: savedRelayRate > 64 * 1024 && savedRelayRate < 512 * 1024 * 1024 ? savedRelayRate : 1.5 * 1024 * 1024 };
+  const savedRelayDown = (() => { try { return JSON.parse(localStorage.getItem(RELAY_DOWN_KEY) || 'null') || {}; } catch (_) { return {}; } })();
+  const relay = {
+    active: 0,
+    configured: false,
+    downUntil: Number(savedRelayDown.until) || 0,
+    level: Number(savedRelayDown.level) || 0,   // 连续连不上的次数，暂停时间逐级延长
+    reason: savedRelayDown.reason || '',
+    samples: 0,
+    rate: savedRelayRate > 64 * 1024 && savedRelayRate < 512 * 1024 * 1024 ? savedRelayRate : 1.5 * 1024 * 1024,
+  };
   const relayUp = (url) => !!url && Date.now() >= relay.downUntil;
+  const saveRelayDown = () => {
+    try { localStorage.setItem(RELAY_DOWN_KEY, JSON.stringify({ until: relay.downUntil, level: relay.level, reason: relay.reason })); } catch (_) { /* ignore */ }
+  };
+  // 暂停中转 ms 毫秒（不缩短已有的更长暂停）。
+  const pauseRelay = (ms, reason) => {
+    const until = Date.now() + ms;
+    if (until > relay.downUntil) { relay.downUntil = until; relay.reason = reason; }
+    saveRelayDown();
+  };
+  // 连不上：60 秒 → 5 分钟 → 30 分钟 → 2 小时，逐级延长；成功一次就清零。
+  const RELAY_BACKOFF_MS = [60e3, 5 * 60e3, 30 * 60e3, 2 * 3600e3];
+  const relayUnreachable = (reason) => {
+    pauseRelay(RELAY_BACKOFF_MS[Math.min(relay.level, RELAY_BACKOFF_MS.length - 1)], reason);
+    relay.level++;
+    saveRelayDown();
+  };
+  const relayOk = () => {
+    if (relay.level || relay.reason) { relay.level = 0; relay.reason = ''; saveRelayDown(); }
+  };
+  const workerSlotLimit = () => (relay.configured && Date.now() >= relay.downUntil ? WORKER_SLOTS_WITH_RELAY : WORKER_SLOTS_ALONE);
+  const MAX_PARTS_IN_FLIGHT = WORKER_SLOTS_WITH_RELAY; // 用于估算 Worker 合计速度
   const partSlots = { active: 0, waiters: [] };
   const acquirePartSlot = () => {
-    if (partSlots.active < MAX_PARTS_IN_FLIGHT) { partSlots.active++; return Promise.resolve(); }
+    if (partSlots.active < workerSlotLimit()) { partSlots.active++; return Promise.resolve(); }
     return new Promise((resolve) => partSlots.waiters.push(resolve));
   };
   const releasePartSlot = () => {
-    const next = partSlots.waiters.shift();
-    if (next) next(); else partSlots.active--;
+    // 上限可能变化（中转恢复后降到 8）：超过上限时不把名额交给排队者。
+    if (partSlots.waiters.length && partSlots.active <= workerSlotLimit()) partSlots.waiters.shift()();
+    else partSlots.active--;
   };
+  // 中转暂停期间上限升到 12：定时唤醒排队者。
+  setInterval(() => {
+    while (partSlots.waiters.length && partSlots.active < workerSlotLimit()) { partSlots.active++; partSlots.waiters.shift()(); }
+  }, 1000);
 
   // ---- 断点续传：每个文件的上传会话和已完成分片记在本机，刷新/断网后可从断点继续。
   // 上传会话由服务端签发、绑定当前用户和目标目录，24 小时有效；这里按 23 小时过期。
@@ -948,6 +986,7 @@
     const MAX_COPIES = 2;
     const copies = Array.from({ length: total + 1 }, () => []);
     const relayUrl = init.relay || null;
+    relay.configured = !!relayUrl;
     const started = Date.now();
     const partBytes = (i) => Math.min(i * init.partSize, file.size) - (i - 1) * init.partSize;
     let doneParts = doneSet.size;
@@ -991,7 +1030,8 @@
       let text = `上传中 ${pct.toFixed(0)}% · 已完成 ${doneParts}/${total} 片`;
       if (secs >= 2) text += ` · ${rate(est.relay + est.worker)}`;
       if (relayUrl && secs >= 2) {
-        text += `\n中转 ${chan.relay.parts} 片 ${rate(est.relay)} ＋ Worker ${chan.worker.parts} 片 ${rate(est.worker)}`;
+        if (relayUp(relayUrl)) text += `\n中转 ${chan.relay.parts} 片 ${rate(est.relay)} ＋ Worker ${chan.worker.parts} 片 ${rate(est.worker)}`;
+        else text += `\n${relay.reason || '中转暂停'}，全走 Worker（${chan.worker.parts} 片 ${rate(est.worker)}${chan.relay.parts ? `，此前中转 ${chan.relay.parts} 片` : ''}）`;
       }
       setTask(task, text);
     };
@@ -1003,7 +1043,13 @@
       const secs = Math.max(c.ch === 'relay' ? 0.5 : 1, (Date.now() - c.sentAt) / 1000);
       if (c.ch === 'relay') {
         relay.rate = relay.rate * 0.5 + (c.size / secs) * 0.5;
+        relay.samples++;
         try { localStorage.setItem('wopan.relayRate', String(Math.round(relay.rate))); } catch (_) { /* ignore */ }
+        // 中转被限速（如流量用完后服务商限速）：单连接比 Worker 还慢就暂停 10 分钟，全走 Worker。
+        if (relay.samples >= 2 && relay.rate < uploads.connRate) {
+          pauseRelay(10 * 60e3, '中转限速（比 Worker 还慢）');
+          relay.rate = Math.max(relay.rate, uploads.connRate * 2); // 恢复后重新试用
+        }
       } else {
         uploads.connRate = uploads.connRate * 0.5 + (c.size / secs) * 0.5;
         try { localStorage.setItem('wopan.connRate', String(Math.round(uploads.connRate))); } catch (_) { /* ignore */ }
@@ -1116,22 +1162,25 @@
       try {
         await sending.finally(() => clearInterval(watchdog));
         relay.fails = 0;
+        relayOk();
         if (!doneSet.has(i)) finishPart(i, copy);
       } catch (e) {
         dropCopy(i, copy);
         if (doneSet.has(i)) return;            // 别的份先完成，这份被取消
         if (slow && !stopped()) {
           requeue(i);
-          relay.downUntil = Date.now() + 5 * 60000;
+          pauseRelay(5 * 60e3, '浏览器到中转太慢');
           return;
         }
         if (stopped() || e.code === 'aborted') throw e;
         if (e.status && e.status < 500 && e.status !== 429) throw e;
         requeue(i);
+        if (e.code === 'relay_quota') { pauseRelay(6 * 3600e3, '中转本月流量已用完'); return; }
+        if (e.code === 'relay_busy' || e.status === 429) { pauseRelay(60e3, '中转繁忙'); return; }
         relay.fails = (relay.fails || 0) + 1;
-        if (e.status === 0 || e.status === 503 || e.status === 429 || e.status >= 520 || relay.fails >= 2) {
+        if (e.status === 0 || e.status === 503 || e.status >= 520 || relay.fails >= 2) {
           relay.fails = 0;
-          relay.downUntil = Date.now() + 60000;
+          relayUnreachable(e.status === 0 || e.status >= 520 ? '中转连不上' : '中转出错');
           return;
         }
         await sleep(1000);

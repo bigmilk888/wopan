@@ -20,9 +20,14 @@
  *   RELAY_MAX_QUEUE      parts allowed to wait for a slot (default 12)
  *   RELAY_QUEUE_WAIT_MS  max wait for a slot before 503 (default 15000)
  *   RELAY_IDLE_MS        abort a transfer when no bytes move for this long (default 60000)
+ *   RELAY_MONTHLY_GB     monthly traffic cap in GB (in + out); 0 = unlimited. When reached, /part answers
+ *                        503 relay_quota and browsers send everything through the Worker (default 0)
+ *   RELAY_QUOTA_RESET_DAY day of month (UTC) the provider resets the traffic counter, 1–28 (default 1)
+ *   RELAY_USAGE_FILE     where the monthly counter is kept (default $STATE_DIRECTORY/usage.json)
  *   HOST / PORT          listen address (default 127.0.0.1:8790; put a TLS proxy such as Caddy in front)
  */
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { Transform } from "node:stream";
@@ -45,6 +50,9 @@ export function loadConfig(e = env) {
     maxQueue: num(e.RELAY_MAX_QUEUE, 12, 0, 10000),
     queueWaitMs: num(e.RELAY_QUEUE_WAIT_MS, 15000, 0, 600000),
     idleMs: num(e.RELAY_IDLE_MS, 60000, 1000, 3600000),
+    monthlyBytes: num(e.RELAY_MONTHLY_GB, 0, 0, 1e6) * 1e9,
+    resetDay: num(e.RELAY_QUOTA_RESET_DAY, 1, 1, 28),
+    usageFile: e.RELAY_USAGE_FILE || (e.STATE_DIRECTORY ? `${e.STATE_DIRECTORY.split(":")[0]}/usage.json` : ""),
     host: e.HOST || "127.0.0.1",
     port: num(e.PORT, 8790, 0, 65535),
   };
@@ -107,7 +115,7 @@ function meter(bucket, expected, onProgress) {
           const piece = chunk.subarray(off, Math.min(off + SLICE, chunk.length));
           await bucket.take(piece.length);
           this.push(piece);
-          onProgress();
+          onProgress(piece.length);
         }
         done();
       } catch (e) {
@@ -119,6 +127,56 @@ function meter(bucket, expected, onProgress) {
       done();
     },
   });
+}
+
+// ---------------------------------------------------------------- monthly traffic
+
+/** Counts relay traffic (bytes in + bytes out) per billing month and persists it across restarts. */
+export class Usage {
+  constructor(cfg) {
+    this.limit = cfg.monthlyBytes || 0;
+    this.resetDay = cfg.resetDay || 1;
+    this.file = cfg.usageFile || "";
+    this.period = this.periodOf(new Date());
+    this.bytes = 0;
+    this.dirty = false;
+    if (this.file) {
+      try {
+        const saved = JSON.parse(readFileSync(this.file, "utf8"));
+        if (saved.period === this.period && Number.isFinite(saved.bytes)) this.bytes = saved.bytes;
+      } catch { /* first run */ }
+    }
+  }
+  periodOf(d) {
+    let y = d.getUTCFullYear();
+    let m = d.getUTCMonth();
+    if (d.getUTCDate() < this.resetDay) { m -= 1; if (m < 0) { m = 11; y -= 1; } }
+    return `${y}-${String(m + 1).padStart(2, "0")}`;
+  }
+  roll() {
+    const p = this.periodOf(new Date());
+    if (p !== this.period) { this.period = p; this.bytes = 0; this.dirty = true; }
+  }
+  add(n) { this.roll(); this.bytes += n; this.dirty = true; }
+  exceeded() { this.roll(); return this.limit > 0 && this.bytes >= this.limit; }
+  save() {
+    if (!this.file || !this.dirty) return;
+    try {
+      writeFileSync(`${this.file}.tmp`, JSON.stringify({ period: this.period, bytes: this.bytes }));
+      renameSync(`${this.file}.tmp`, this.file);
+      this.dirty = false;
+    } catch (e) {
+      console.error("usage save failed:", e.message);
+    }
+  }
+  toJSON() {
+    this.roll();
+    return { period: this.period, usedBytes: this.bytes, usedGB: +(this.bytes / 1e9).toFixed(2), quotaGB: this.limit ? this.limit / 1e9 : 0, exceeded: this.exceeded() };
+  }
+}
+
+function quotaError() {
+  return Object.assign(new Error("中转本月流量已用完"), { status: 503, code: "relay_quota" });
 }
 
 // ---------------------------------------------------------------- admission
@@ -242,6 +300,9 @@ export function createRelay(cfg) {
   const bucket = new TokenBucket(cfg.rateBytes);
   const slots = new Slots(cfg);
   const prep = preparer(cfg);
+  const usage = new Usage(cfg);
+  const saver = setInterval(() => usage.save(), 30000);
+  saver.unref?.();
   const stats = { ok: 0, failed: 0, busy: 0, bytes: 0 };
 
   function cors(req, res) {
@@ -266,11 +327,15 @@ export function createRelay(cfg) {
     else if (new URL(req.url || "/", "http://relay.local").pathname === "/part") stats.failed++; // 扫描器等的 404/403 不计入
     if (status >= 500 && status !== 503) console.error(new Date().toISOString(), "part failed:", error.message);
     send(res, status, { error: error.status ? error.message : "中转失败，请重试", code: error.code || (status === 400 ? "bad_part_size" : "relay_error") });
-    // Stop reading a body we will not use.
-    if (!req.complete) req.once("end", () => {}).resume();
+    // Stop reading a body we will not use. Over quota: close instead of draining, so no more traffic is spent.
+    if (!req.complete) {
+      if (error.code === "relay_quota") res.once("finish", () => req.destroy());
+      else req.once("end", () => {}).resume();
+    }
   }
 
   async function handlePart(req, res, url) {
+    if (usage.exceeded()) throw quotaError();
     const session = String(req.headers["x-upload-session"] || "");
     if (!session || session.length > 4096) throw Object.assign(new Error("缺少上传会话"), { status: 403, code: "bad_upload_session" });
     const declared = req.headers["content-length"];
@@ -344,7 +409,8 @@ export function createRelay(cfg) {
       req.on("aborted", () => fail2(Object.assign(new Error("client aborted"), { status: 499 })));
       touch();
       upstream.write(mp.head);
-      const m = meter(bucket, size, touch);
+      // 进 + 出各算一次（服务商一般按双向合计计费）
+      const m = meter(bucket, size, (n) => { touch(); usage.add(2 * n); });
       m.on("error", (e) => fail2(e));
       m.on("end", () => { if (!settled) upstream.end(mp.tail); });
       req.pipe(m).pipe(upstream, { end: false });
@@ -358,13 +424,14 @@ export function createRelay(cfg) {
     if (!Number.isFinite(declared) || declared <= 0 || declared > 8 * 1024 * 1024) {
       throw Object.assign(new Error("测速数据需为 1 字节到 8 MiB，并带 Content-Length"), { status: 400, code: "bad_request" });
     }
+    if (usage.exceeded()) throw quotaError();
     if (speedtests >= 8) throw Object.assign(new Error("测速并发过多"), { status: 503, code: "relay_busy" });
     speedtests++;
     const t0 = process.hrtime.bigint();
     let bytes = 0;
     return new Promise((resolve) => {
       const done = () => { speedtests--; resolve(); };
-      req.on("data", (c) => { bytes += c.length; });
+      req.on("data", (c) => { bytes += c.length; usage.add(c.length); });
       req.on("end", () => {
         const ms = Number(process.hrtime.bigint() - t0) / 1e6;
         send(res, 200, { ok: true, bytes, serverMs: Math.round(ms) });
@@ -390,7 +457,7 @@ export function createRelay(cfg) {
       }
       if (!allowed) throw Object.assign(new Error("来源不被允许"), { status: 403, code: "forbidden_origin" });
       if (req.method === "GET" && url.pathname === "/health") {
-        return send(res, 200, { ok: true, active: slots.active, queued: slots.queue.length, rateMbps: cfg.rateBytes / 125000, parts: stats.ok, failed: stats.failed, busy: stats.busy, bytes: stats.bytes });
+        return send(res, 200, { ok: true, active: slots.active, queued: slots.queue.length, rateMbps: cfg.rateBytes / 125000, parts: stats.ok, failed: stats.failed, busy: stats.busy, bytes: stats.bytes, usage });
       }
       if (req.method === "POST" && url.pathname === "/part") return await handlePart(req, res, url);
       if (req.method === "POST" && url.pathname === "/speedtest") return await speedtest(req, res);
@@ -402,7 +469,8 @@ export function createRelay(cfg) {
   });
   server.requestTimeout = 0; // long uploads; idle handled per transfer
   server.headersTimeout = 30000;
-  return { server, bucket, slots, stats };
+  server.on("close", () => { clearInterval(saver); usage.save(); });
+  return { server, bucket, slots, stats, usage };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
@@ -410,7 +478,7 @@ if (isMain) {
   const cfg = loadConfig();
   const { server } = createRelay(cfg);
   server.listen(cfg.port, cfg.host, () => {
-    console.log(`wopan relay on http://${cfg.host}:${server.address().port}  rate=${cfg.rateBytes / 125000}Mbps active<=${cfg.maxActive} perUser<=${cfg.maxPerUser} queue<=${cfg.maxQueue}  origins=${[...cfg.origins].join(",")}`);
+    console.log(`wopan relay on http://${cfg.host}:${server.address().port}  rate=${cfg.rateBytes / 125000}Mbps active<=${cfg.maxActive} perUser<=${cfg.maxPerUser} queue<=${cfg.maxQueue}  quota=${cfg.monthlyBytes ? cfg.monthlyBytes / 1e9 + "GB/month (reset day " + cfg.resetDay + ")" : "unlimited"}  origins=${[...cfg.origins].join(",")}`);
   });
   const stop = () => server.close(() => process.exit(0));
   process.on("SIGTERM", stop);
