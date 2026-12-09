@@ -2192,7 +2192,7 @@
       ['状态', h('span', { class: `status-pill ${pills[st.key] || 'warn'}`, text: st.chip || '—' })],
       ['本月额度', t.quotaBytes ? formatSize(t.quotaBytes) : t.configured && t.available ? '不限量' : '—'],
       ['本月已用（进出双向）', t.available ? formatSize(t.usedBytes) : '—'],
-      ['剩余高速流量', t.available && t.quotaBytes ? formatSize(t.remainingBytes) : '—'],
+      ['当月余量', t.available && t.quotaBytes ? formatSize(t.remainingBytes) : '—'],
       ['重置时间', reset ? `${reset.getUTCFullYear()} 年 ${reset.getUTCMonth() + 1} 月 ${reset.getUTCDate()} 日（每月 ${t.resetDay} 日）` : '—'],
       ['本机状态', Date.now() < relay.downUntil ? `${relay.reason || '暂停'}，${formatDuration((relay.downUntil - Date.now()) / 1000)}后重试` : '正常'],
     ];
