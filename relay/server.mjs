@@ -26,6 +26,10 @@
  *   RELAY_USAGE_SOURCE   nic (default on Linux): count every byte in + out of the server's network interfaces
  *                        (/proc/net/dev, loopback excluded) — the same thing the hosting provider bills, including
  *                        TLS/TCP overhead and non-relay traffic. app: count only relayed upload bytes × 2.
+ *   RELAY_PANEL_API_URL  optional: the VPS control panel's client API (SolusVM-compatible, …/api/client/command.php).
+ *   RELAY_PANEL_API_KEY / RELAY_PANEL_API_HASH  its per-server credentials. When set, the provider's own "bandwidth
+ *                        used" figure (action=info&bw=1) becomes the counter every RELAY_PANEL_INTERVAL_MIN minutes
+ *                        (default 10); the local counter only fills in the minutes between two syncs.
  *   RELAY_USAGE_FILE     where the monthly counter is kept (default $STATE_DIRECTORY/usage.json)
  *   HOST / PORT          listen address (default 127.0.0.1:8790; put a TLS proxy such as Caddy in front)
  */
@@ -57,6 +61,10 @@ export function loadConfig(e = env) {
     resetDay: num(e.RELAY_QUOTA_RESET_DAY, 1, 1, 28),
     usageFile: e.RELAY_USAGE_FILE || (e.STATE_DIRECTORY ? `${e.STATE_DIRECTORY.split(":")[0]}/usage.json` : ""),
     usageSource: e.RELAY_USAGE_SOURCE === "app" || (e.RELAY_USAGE_SOURCE !== "nic" && !existsSync("/proc/net/dev")) ? "app" : "nic",
+    panelUrl: /^https:\/\//.test(e.RELAY_PANEL_API_URL || "") ? e.RELAY_PANEL_API_URL.trim() : "",
+    panelKey: (e.RELAY_PANEL_API_KEY || "").trim(),
+    panelHash: (e.RELAY_PANEL_API_HASH || "").trim(),
+    panelIntervalMs: num(e.RELAY_PANEL_INTERVAL_MIN, 10, 2, 1440) * 60000,
     host: e.HOST || "127.0.0.1",
     port: num(e.PORT, 8790, 0, 65535),
   };
@@ -147,6 +155,31 @@ export function readNicBytes(file = "/proc/net/dev") {
   return total;
 }
 
+/** Parse the control panel's info response (JSON or XML); bw is "total,used,free,percent". */
+export function parsePanelBw(text) {
+  let status = "", msg = "", bw = "";
+  const t = String(text || "").trim();
+  if (t.startsWith("{")) {
+    const j = JSON.parse(t);
+    status = String(j.status || ""); msg = String(j.statusmsg || ""); bw = String(j.bw || "");
+  } else {
+    const tag = (n) => (t.match(new RegExp(`<${n}>([^<]*)</${n}>`)) || [])[1] || "";
+    status = tag("status"); msg = tag("statusmsg"); bw = tag("bw");
+  }
+  if (status !== "success") throw new Error(`panel api: ${msg || status || "bad response"}`);
+  const [total, used] = bw.split(",").map(Number);
+  if (!Number.isFinite(total) || !Number.isFinite(used) || total <= 0 || used < 0) throw new Error("panel api: no bandwidth data");
+  return { total, used };
+}
+
+/** Ask the control panel how much traffic the provider has counted this month. */
+export async function fetchPanelUsage(cfg, fetchImpl = fetch) {
+  const body = new URLSearchParams({ key: cfg.panelKey, hash: cfg.panelHash, action: "info", bw: "1", rdtype: "json" });
+  const res = await fetchImpl(cfg.panelUrl, { method: "POST", body, signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error(`panel api: HTTP ${res.status}`);
+  return parsePanelBw(await res.text());
+}
+
 /**
  * Counts the server's traffic (bytes in + bytes out) per billing month and persists it across restarts.
  *  - source "nic": every byte through the network interfaces, sampled from the kernel counters — matches what the
@@ -168,6 +201,7 @@ export class Usage {
     this.boot = "";
     this.sampledAt = 0;
     this.dirty = false;
+    this.panel = null; // { total, used, at } from the provider's API
     let saved = null;
     if (this.file) {
       try { saved = JSON.parse(readFileSync(this.file, "utf8")); } catch { /* first run */ }
@@ -215,6 +249,14 @@ export class Usage {
     const p = this.periodOf(new Date());
     if (p !== this.period) { this.period = p; this.bytes = 0; this.dirty = true; }
   }
+  /** The provider's own figure is authoritative: replace the counter; local sampling continues from here. */
+  syncPanel({ total, used }) {
+    this.sample(true);
+    this.roll();
+    this.bytes = used;
+    this.panel = { total, used, at: Date.now() };
+    this.dirty = true;
+  }
   /** app mode only; in nic mode the kernel counters already include these bytes. */
   add(n) { if (this.source !== "app") return; this.roll(); this.bytes += n; this.dirty = true; }
   exceeded() { this.roll(); return this.limit > 0 && this.bytes >= this.limit; }
@@ -235,7 +277,8 @@ export class Usage {
     return {
       period: this.period, usedBytes: this.bytes, usedGB: +(this.bytes / 1e9).toFixed(2),
       quotaBytes: this.limit, quotaGB: this.limit ? this.limit / 1e9 : 0, resetDay: this.resetDay,
-      resetsAt: this.nextReset().toISOString(), exceeded: this.exceeded(), source: this.source,
+      resetsAt: this.nextReset().toISOString(), exceeded: this.exceeded(), source: this.panel ? `panel+${this.source}` : this.source,
+      panelSyncedAt: this.panel ? new Date(this.panel.at).toISOString() : null,
     };
   }
 }
@@ -403,6 +446,23 @@ export function createRelay(cfg) {
   const usage = new Usage(cfg);
   const saver = setInterval(() => usage.save(), 15000);
   saver.unref?.();
+  let panelTimer = null;
+  if (cfg.panelUrl && cfg.panelKey && cfg.panelHash) {
+    let lastErr = "";
+    const syncPanel = async () => {
+      try {
+        usage.syncPanel(await fetchPanelUsage(cfg, cfg.fetch || fetch));
+        if (lastErr) console.log("panel api: ok again");
+        lastErr = "";
+      } catch (e) {
+        if (e.message !== lastErr) console.error(e.message); // never log the credentials
+        lastErr = e.message;
+      }
+    };
+    syncPanel();
+    panelTimer = setInterval(syncPanel, cfg.panelIntervalMs);
+    panelTimer.unref?.();
+  }
   const stats = { ok: 0, failed: 0, busy: 0, bytes: 0 };
 
   // 只有 Cloudflare 能连到 443（防火墙限制），所以 CF-Connecting-IP 可信。
@@ -585,7 +645,7 @@ export function createRelay(cfg) {
   });
   server.requestTimeout = 0; // long uploads; idle handled per transfer
   server.headersTimeout = 30000;
-  server.on("close", () => { clearInterval(saver); usage.save(); });
+  server.on("close", () => { clearInterval(saver); clearInterval(panelTimer); usage.save(); });
   return { server, bucket, slots, stats, usage };
 }
 
@@ -594,7 +654,7 @@ if (isMain) {
   const cfg = loadConfig();
   const { server } = createRelay(cfg);
   server.listen(cfg.port, cfg.host, () => {
-    console.log(`wopan relay on http://${cfg.host}:${server.address().port}  rate=${cfg.rateBytes / 125000}Mbps active<=${cfg.maxActive} perUser<=${cfg.maxPerUser} queue<=${cfg.maxQueue}  quota=${cfg.monthlyBytes ? cfg.monthlyBytes / 1e9 + "GB/month in+out (reset day " + cfg.resetDay + ", source " + cfg.usageSource + ")" : "unlimited"}  origins=${[...cfg.origins].join(",")}`);
+    console.log(`wopan relay on http://${cfg.host}:${server.address().port}  rate=${cfg.rateBytes / 125000}Mbps active<=${cfg.maxActive} perUser<=${cfg.maxPerUser} queue<=${cfg.maxQueue}  quota=${cfg.monthlyBytes ? cfg.monthlyBytes / 1e9 + "GB/month in+out (reset day " + cfg.resetDay + ", source " + (cfg.panelUrl && cfg.panelKey && cfg.panelHash ? "panel+" : "") + cfg.usageSource + ")" : "unlimited"}  origins=${[...cfg.origins].join(",")}`);
   });
   const stop = () => server.close(() => process.exit(0));
   process.on("SIGTERM", stop);

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 // @ts-ignore -- plain ESM module without types
-import { Usage, createRelay, readNicBytes } from "../relay/server.mjs";
+import { Usage, createRelay, fetchPanelUsage, parsePanelBw, readNicBytes } from "../relay/server.mjs";
 import { ADMIN, Client, body, startHarness, type Harness } from "./harness.ts";
 
 const SECRET = "relay-secret-0123456789abcdef0123456789";
@@ -300,5 +300,38 @@ describe("中转限速与繁忙", () => {
     dev(5200, 4800); // 超过额度
     u.sample(true);
     assert.equal(u.exceeded(), true);
+  });
+
+  it("月流量（服务商 API 校准）：解析 JSON/XML，以服务商已用量为准，之后网卡增量接着累加；请求不带出密钥以外的东西", async () => {
+    assert.deepEqual(parsePanelBw('{"status":"success","bw":"2147483648000,7000000000,2140483648000,0"}'), { total: 2147483648000, used: 7e9 });
+    assert.deepEqual(parsePanelBw("<ctrl><status>success</status><bw>100,40,60,40</bw></ctrl>"), { total: 100, used: 40 });
+    assert.throws(() => parsePanelBw('<?xml version="1.0"?><ctrl><status>error</status><statusmsg>Invalid key or hash</statusmsg></ctrl>'), /Invalid key or hash/);
+    assert.throws(() => parsePanelBw('{"status":"success"}'), /no bandwidth/);
+
+    let sent: URLSearchParams | null = null;
+    const fakeFetch = async (_url: string, init: { body: URLSearchParams }) => {
+      sent = init.body;
+      return new Response('{"status":"success","bw":"2147483648000,8000,2147483640000,0"}');
+    };
+    const panel = await fetchPanelUsage({ panelUrl: "https://panel.example.com/api/client/command.php", panelKey: "k", panelHash: "h" }, fakeFetch as never);
+    assert.equal(panel.used, 8000);
+    assert.equal(sent!.get("action"), "info");
+    assert.equal(sent!.get("bw"), "1");
+
+    const dir = mkdtempSync(join(tmpdir(), "wopan-panel-"));
+    const nicFile = join(dir, "dev");
+    const dev = (rx: number, tx: number) => writeFileSync(nicFile, `h\nh\n  eth0: ${rx} 1 0 0 0 0 0 0 ${tx} 1 0 0 0 0 0 0\n`);
+    dev(100, 100);
+    writeFileSync(join(dir, "boot"), "b");
+    const u = new Usage({ monthlyBytes: 1e6, resetDay: 1, usageFile: join(dir, "u.json"), usageSource: "nic", nicFile, bootFile: join(dir, "boot") });
+    dev(600, 600); // 本地数到 1000
+    u.syncPanel(panel); // 服务商说 8000 → 以它为准
+    assert.equal(u.toJSON().usedBytes, 8000);
+    dev(700, 800); // 之后又走了 300
+    u.sample(true);
+    const j = u.toJSON();
+    assert.equal(j.usedBytes, 8300);
+    assert.equal(j.source, "panel+nic");
+    assert.ok(j.panelSyncedAt);
   });
 });
