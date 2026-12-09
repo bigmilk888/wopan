@@ -561,12 +561,32 @@
   function trafficState() {
     const t = stats.traffic;
     if (!t) return { key: 'loading' };
-    if (!t.configured) return { key: 'off', chip: '未启用', cls: 'warn', note: '管理员未开启高速通道，上传全部走标准通道。' };
-    if (!t.available) return { key: 'down', chip: '连接中断', cls: 'bad', note: '高速通道暂时连不上，上传会自动全部走标准通道。' };
-    if (t.exceeded || (t.quotaBytes && t.remainingBytes <= 0)) return { key: 'empty', chip: '已用完', cls: 'bad', note: '本月高速流量已用完，上传自动走标准通道，重置后恢复。' };
-    if (Date.now() < relay.downUntil) return { key: 'paused', chip: '暂停中', cls: 'warn', note: `${relay.reason || '高速通道暂停'}，本机暂时全部走标准通道，稍后自动恢复。` };
+    if (!t.configured) return { key: 'off', chip: '未启用', cls: 'warn', note: '管理员未开启高速通道，上传全部走标准通道（速度较慢），功能不受影响。' };
+    if (!t.available) return { key: 'down', chip: '连接中断', cls: 'bad', note: '高速通道暂时连不上，上传自动改走标准通道，可以照常上传，只是速度变慢。' };
+    if (t.exceeded || (t.quotaBytes && t.remainingBytes <= 0)) return { key: 'empty', chip: '已用完', cls: 'bad', note: `本月高速流量已用完。上传仍可正常使用，只是速度变慢；${resetText(t)}恢复高速。` };
+    if (Date.now() < relay.downUntil) return { key: 'paused', chip: '暂停中', cls: 'warn', note: `${relay.reason || '高速通道暂停'}，本机暂时只走标准通道（速度变慢），稍后自动恢复。` };
+    if (t.quotaBytes && t.remainingBytes < t.quotaBytes * 0.1) return { key: 'low', chip: '即将用完', cls: 'warn', note: `高速流量快用完了；${resetText(t)}重置。` };
     return { key: 'ok', chip: '可用', cls: 'ok', note: '上传时自动启用高速通道，与标准通道并行传输。' };
   }
+  function resetText(t) {
+    const d = t && t.resetsAt ? new Date(t.resetsAt) : null;
+    return d ? `${d.getUTCMonth() + 1} 月 ${d.getUTCDate()} 日` : `每月 ${(t && t.resetDay) || 1} 日`;
+  }
+  function trafficHelp() {
+    const t = stats.traffic || {};
+    const quota = t.quotaBytes ? formatSize(t.quotaBytes) : '';
+    const item = (ico, color, title, text) => h('li', null, h('span', { class: `q-ico ${color}` }, icon(ico)), h('div', null, h('b', { text: title }), h('p', { text })));
+    modal({
+      title: '什么是高速流量？',
+      body: h('ul', { class: 'help-list' },
+        item('bolt', 'violet', '加速上传', '上传时，文件会同时通过「高速通道」和「标准通道」并行传输。高速通道经过专用服务器，速度快得多。'),
+        item('transfer', 'blue', '怎么计算', `高速流量是这台服务器每月的流量额度${quota ? `（${quota}）` : ''}，按服务器进出双向的全部流量统计：经高速通道上传 1 GB 文件，大约消耗 2 GB 多一点。`),
+        item('check', 'teal', '用完了也能用', '高速流量用完后，上传照常可用，只是自动改走标准通道，速度会变慢。下载、预览、分享本来就不走高速通道，不消耗高速流量，也不受影响。'),
+        item('clock', 'amber', '每月重置', `${resetText(t)}自动重置，恢复高速上传。`)),
+      foot: [h('button', { class: 'primary', text: '知道了', onclick: () => modalStack[modalStack.length - 1].close() })],
+    });
+  }
+  $('trafficHelp').onclick = trafficHelp;
   function renderTraffic() {
     const t = stats.traffic;
     const st = trafficState();
@@ -592,9 +612,8 @@
     $('trafficLeft').textContent = unlimited ? '不限量' : formatSize(left);
     $('trafficQuota').textContent = unlimited ? '' : `/ ${formatSize(t.quotaBytes)}`;
     $('trafficBar').style.width = `${pct.toFixed(2)}%`;
-    $('trafficUsed').textContent = `本月已用 ${formatSize(t.usedBytes)}`;
-    const reset = t.resetsAt ? new Date(t.resetsAt) : null;
-    $('trafficReset').textContent = reset ? `${reset.getUTCMonth() + 1} 月 ${reset.getUTCDate()} 日重置` : `每月 ${t.resetDay} 日重置`;
+    $('trafficUsed').textContent = `本月已用 ${formatSize(t.usedBytes)}（进出双向）`;
+    $('trafficReset').textContent = `${resetText(t)}重置`;
     $('sideTrafficText').textContent = unlimited ? '不限量' : formatSize(left);
     $('sideTrafficFoot').textContent = unlimited ? `本月已用 ${formatSize(t.usedBytes)}` : `剩余 · 共 ${formatSize(t.quotaBytes)}`;
     const bar = $('sideTrafficBar');
@@ -1595,7 +1614,7 @@
         stdText: secs >= 1 ? `${formatRate(wRate)} · ${chan.worker.parts} 片` : '',
       });
       const legend = [h('span', { class: 'muted', text: `已完成 ${doneParts}/${total} 片` })];
-      if (relayUrl && !fastOn) legend.unshift(h('span', { class: 'lg-off' }, icon('bolt'), `${relay.reason || '高速通道暂停'}，全走标准通道${chan.relay.parts ? `（此前高速 ${chan.relay.parts} 片）` : ''}`));
+      if (relayUrl && !fastOn) legend.unshift(h('span', { class: 'lg-off' }, icon('bolt'), `${relay.reason || '高速通道暂停'}，改走标准通道继续上传，速度会慢一些${chan.relay.parts ? `（此前高速 ${chan.relay.parts} 片）` : ''}`));
       task.legend.replaceChildren(...legend);
       task.status.textContent = note;
       updateSummary();
@@ -1743,7 +1762,11 @@
         if (stopped() || e.code === 'aborted') throw e;
         if (e.status && e.status < 500 && e.status !== 429) throw e;
         requeue(i);
-        if (e.code === 'relay_quota') { pauseRelay(6 * 3600e3, '本月高速流量已用完'); return; }
+        if (e.code === 'relay_quota') {
+          pauseRelay(6 * 3600e3, '本月高速流量已用完');
+          if (!relay.quotaToast) { relay.quotaToast = true; toast('本月高速流量已用完，上传会继续进行，只是速度变慢', 'error', 7000); }
+          return;
+        }
         if (e.code === 'relay_busy' || e.status === 429) { pauseRelay(60e3, '高速通道繁忙'); return; }
         relay.fails = (relay.fails || 0) + 1;
         if (e.status === 0 || e.status === 503 || e.status >= 520 || relay.fails >= 2) {
@@ -2168,7 +2191,7 @@
     const rows = [
       ['状态', h('span', { class: `status-pill ${pills[st.key] || 'warn'}`, text: st.chip || '—' })],
       ['本月额度', t.quotaBytes ? formatSize(t.quotaBytes) : t.configured && t.available ? '不限量' : '—'],
-      ['本月已用', t.available ? formatSize(t.usedBytes) : '—'],
+      ['本月已用（进出双向）', t.available ? formatSize(t.usedBytes) : '—'],
       ['剩余高速流量', t.available && t.quotaBytes ? formatSize(t.remainingBytes) : '—'],
       ['重置时间', reset ? `${reset.getUTCFullYear()} 年 ${reset.getUTCMonth() + 1} 月 ${reset.getUTCDate()} 日（每月 ${t.resetDay} 日）` : '—'],
       ['本机状态', Date.now() < relay.downUntil ? `${relay.reason || '暂停'}，${formatDuration((relay.downUntil - Date.now()) / 1000)}后重试` : '正常'],
@@ -2178,7 +2201,7 @@
     panel.replaceChildren(
       panelCard('高速通道', '上传中转服务器的月流量', [iconBtn('refresh', '刷新', () => fastTab(panel).catch(fail), 'small')],
         h('div', { class: 'panel-body' }, h('dl', { class: 'kv' }, ...rows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', null, v)]))),
-        h('div', { class: 'panel-note', text: '高速流量按上传经过中转的进出流量合计。流量用完、中转连不上或被限速时，上传自动全部走标准通道（Worker），无需任何操作；到重置日自动恢复。' })),
+        h('div', { class: 'panel-note', text: '高速流量按中转服务器网卡的进出双向流量统计（与服务商计费口径一致，含协议开销和服务器自身流量）。用完、连不上或被限速时，上传自动改走标准通道（Worker），用户照常可以上传，只是变慢；到重置日自动恢复。' })),
       panelCard('本机', '仅影响当前浏览器', null, h('div', { class: 'panel-body' }, h('div', { class: 'danger-zone' },
         h('div', null, h('b', { text: '高速通道暂停状态' }), h('small', { text: '高速通道出错后，本机会暂停使用一段时间（逐级延长）。可在这里立即恢复。' })), resume))));
   }

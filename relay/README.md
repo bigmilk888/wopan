@@ -31,7 +31,7 @@ Worker 约 0.3 MB/s），但有总带宽上限；前端按实测速度自动分�
 
 ## 流量用完 / 中转不可用
 
-- 中转按「进 + 出」统计本月流量，存在 `/var/lib/wopan-relay/usage.json`（重启不丢）；`.env` 里设 `RELAY_MONTHLY_GB`（建议设为服务商额度的 90%）
+- 中转按服务器网卡的「进 + 出」字节统计本月流量（读 `/proc/net/dev`，不含 lo；和服务商计费口径一致，含协议开销、系统更新、SSH 等全部流量；中转停止期间的流量也会补上），存在 `/var/lib/wopan-relay/usage.json`（重启不丢）；`.env` 里设 `RELAY_MONTHLY_GB`（建议设为服务商额度的 90%）
   和 `RELAY_QUOTA_RESET_DAY`。到上限后 `/part` 返回 503 `relay_quota`，带密钥访问 `/health` 的 `usage` 可查看用量。
 - `RELAY_MONTHLY_GB` 按 10⁹ 字节计，可写小数。服务商面板常按 1024 进制显示（如「1.95 TB」），想限制在面板上的 1.9 TB 就写 `2089.07`（1.9 × 1024⁴ ÷ 10⁹）。
 - 网站首页的「剩余高速流量」就是这里的额度减已用量：Worker 带密钥读取中转 `/health`（`GET /api/traffic`，登录可见，缓存 30 秒）。

@@ -23,11 +23,14 @@
  *   RELAY_MONTHLY_GB     monthly traffic cap in GB (in + out); 0 = unlimited. When reached, /part answers
  *                        503 relay_quota and browsers send everything through the Worker (default 0)
  *   RELAY_QUOTA_RESET_DAY day of month (UTC) the provider resets the traffic counter, 1–28 (default 1)
+ *   RELAY_USAGE_SOURCE   nic (default on Linux): count every byte in + out of the server's network interfaces
+ *                        (/proc/net/dev, loopback excluded) — the same thing the hosting provider bills, including
+ *                        TLS/TCP overhead and non-relay traffic. app: count only relayed upload bytes × 2.
  *   RELAY_USAGE_FILE     where the monthly counter is kept (default $STATE_DIRECTORY/usage.json)
  *   HOST / PORT          listen address (default 127.0.0.1:8790; put a TLS proxy such as Caddy in front)
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { Transform } from "node:stream";
@@ -53,6 +56,7 @@ export function loadConfig(e = env) {
     monthlyBytes: num(e.RELAY_MONTHLY_GB, 0, 0, 1e6) * 1e9,
     resetDay: num(e.RELAY_QUOTA_RESET_DAY, 1, 1, 28),
     usageFile: e.RELAY_USAGE_FILE || (e.STATE_DIRECTORY ? `${e.STATE_DIRECTORY.split(":")[0]}/usage.json` : ""),
+    usageSource: e.RELAY_USAGE_SOURCE === "app" || (e.RELAY_USAGE_SOURCE !== "nic" && !existsSync("/proc/net/dev")) ? "app" : "nic",
     host: e.HOST || "127.0.0.1",
     port: num(e.PORT, 8790, 0, 65535),
   };
@@ -131,20 +135,47 @@ function meter(bucket, expected, onProgress) {
 
 // ---------------------------------------------------------------- monthly traffic
 
-/** Counts relay traffic (bytes in + bytes out) per billing month and persists it across restarts. */
+/** Sum of received + transmitted bytes over all non-loopback interfaces in a /proc/net/dev style file. */
+export function readNicBytes(file = "/proc/net/dev") {
+  let total = 0;
+  for (const line of readFileSync(file, "utf8").split("\n").slice(2)) {
+    const m = line.match(/^\s*([^:\s]+):\s*(.*)$/);
+    if (!m || m[1] === "lo") continue;
+    const f = m[2].trim().split(/\s+/).map(Number);
+    if (f.length >= 9) total += (f[0] || 0) + (f[8] || 0); // rx bytes + tx bytes
+  }
+  return total;
+}
+
+/**
+ * Counts the server's traffic (bytes in + bytes out) per billing month and persists it across restarts.
+ *  - source "nic": every byte through the network interfaces, sampled from the kernel counters — matches what the
+ *    provider bills. Traffic while the relay was stopped is included (the last counter value is saved); after a
+ *    reboot (new boot id) the counters restart from 0 and everything since boot is added.
+ *  - source "app": only what the relay itself moves (add(n) from the upload path).
+ */
 export class Usage {
   constructor(cfg) {
     this.limit = cfg.monthlyBytes || 0;
     this.resetDay = cfg.resetDay || 1;
     this.file = cfg.usageFile || "";
+    this.source = cfg.usageSource === "nic" ? "nic" : "app";
+    this.nicFile = cfg.nicFile || "/proc/net/dev";
+    this.bootFile = cfg.bootFile || "/proc/sys/kernel/random/boot_id";
     this.period = this.periodOf(new Date());
     this.bytes = 0;
+    this.nic = null;   // last kernel counter value seen
+    this.boot = "";
+    this.sampledAt = 0;
     this.dirty = false;
+    let saved = null;
     if (this.file) {
-      try {
-        const saved = JSON.parse(readFileSync(this.file, "utf8"));
-        if (saved.period === this.period && Number.isFinite(saved.bytes)) this.bytes = saved.bytes;
-      } catch { /* first run */ }
+      try { saved = JSON.parse(readFileSync(this.file, "utf8")); } catch { /* first run */ }
+    }
+    if (saved && saved.period === this.period && Number.isFinite(saved.bytes)) this.bytes = saved.bytes;
+    if (this.source === "nic") {
+      if (saved && Number.isFinite(saved.nic)) { this.nic = saved.nic; this.boot = saved.boot || ""; }
+      this.sample(true);
     }
   }
   periodOf(d) {
@@ -158,16 +189,41 @@ export class Usage {
     const [y, m] = this.periodOf(d).split("-").map(Number);
     return new Date(Date.UTC(y, m, this.resetDay));
   }
+  readBoot() {
+    try { return readFileSync(this.bootFile, "utf8").trim(); } catch { return ""; }
+  }
+  /** nic mode: add the kernel counters' growth since the last sample (at most every 2 s unless forced). */
+  sample(force = false) {
+    if (this.source !== "nic" || (!force && Date.now() - this.sampledAt < 2000)) return;
+    let cur;
+    try { cur = readNicBytes(this.nicFile); } catch (e) { console.error("usage: cannot read", this.nicFile, e.message); return; }
+    const boot = this.readBoot();
+    this.sampledAt = Date.now();
+    if (this.nic === null) {
+      // first run: start counting from now (the existing bytes value is the baseline)
+    } else if ((boot && this.boot && boot !== this.boot) || cur < this.nic) {
+      this.bytes += cur;           // rebooted: counters restarted from 0
+    } else {
+      this.bytes += cur - this.nic;
+    }
+    if (cur !== this.nic || boot !== this.boot) this.dirty = true;
+    this.nic = cur;
+    this.boot = boot;
+  }
   roll() {
+    this.sample();
     const p = this.periodOf(new Date());
     if (p !== this.period) { this.period = p; this.bytes = 0; this.dirty = true; }
   }
-  add(n) { this.roll(); this.bytes += n; this.dirty = true; }
+  /** app mode only; in nic mode the kernel counters already include these bytes. */
+  add(n) { if (this.source !== "app") return; this.roll(); this.bytes += n; this.dirty = true; }
   exceeded() { this.roll(); return this.limit > 0 && this.bytes >= this.limit; }
   save() {
+    this.sample(true);
     if (!this.file || !this.dirty) return;
     try {
-      writeFileSync(`${this.file}.tmp`, JSON.stringify({ period: this.period, bytes: this.bytes }));
+      const data = { period: this.period, bytes: this.bytes, ...(this.source === "nic" ? { nic: this.nic, boot: this.boot } : {}) };
+      writeFileSync(`${this.file}.tmp`, JSON.stringify(data));
       renameSync(`${this.file}.tmp`, this.file);
       this.dirty = false;
     } catch (e) {
@@ -179,7 +235,7 @@ export class Usage {
     return {
       period: this.period, usedBytes: this.bytes, usedGB: +(this.bytes / 1e9).toFixed(2),
       quotaBytes: this.limit, quotaGB: this.limit ? this.limit / 1e9 : 0, resetDay: this.resetDay,
-      resetsAt: this.nextReset().toISOString(), exceeded: this.exceeded(),
+      resetsAt: this.nextReset().toISOString(), exceeded: this.exceeded(), source: this.source,
     };
   }
 }
@@ -345,7 +401,7 @@ export function createRelay(cfg) {
   const slots = new Slots(cfg);
   const prep = preparer(cfg);
   const usage = new Usage(cfg);
-  const saver = setInterval(() => usage.save(), 30000);
+  const saver = setInterval(() => usage.save(), 15000);
   saver.unref?.();
   const stats = { ok: 0, failed: 0, busy: 0, bytes: 0 };
 
@@ -538,7 +594,7 @@ if (isMain) {
   const cfg = loadConfig();
   const { server } = createRelay(cfg);
   server.listen(cfg.port, cfg.host, () => {
-    console.log(`wopan relay on http://${cfg.host}:${server.address().port}  rate=${cfg.rateBytes / 125000}Mbps active<=${cfg.maxActive} perUser<=${cfg.maxPerUser} queue<=${cfg.maxQueue}  quota=${cfg.monthlyBytes ? cfg.monthlyBytes / 1e9 + "GB/month (reset day " + cfg.resetDay + ")" : "unlimited"}  origins=${[...cfg.origins].join(",")}`);
+    console.log(`wopan relay on http://${cfg.host}:${server.address().port}  rate=${cfg.rateBytes / 125000}Mbps active<=${cfg.maxActive} perUser<=${cfg.maxPerUser} queue<=${cfg.maxQueue}  quota=${cfg.monthlyBytes ? cfg.monthlyBytes / 1e9 + "GB/month in+out (reset day " + cfg.resetDay + ", source " + cfg.usageSource + ")" : "unlimited"}  origins=${[...cfg.origins].join(",")}`);
   });
   const stop = () => server.close(() => process.exit(0));
   process.on("SIGTERM", stop);

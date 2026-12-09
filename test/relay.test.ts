@@ -5,12 +5,12 @@
  */
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 // @ts-ignore -- plain ESM module without types
-import { Usage, createRelay } from "../relay/server.mjs";
+import { Usage, createRelay, readNicBytes } from "../relay/server.mjs";
 import { ADMIN, Client, body, startHarness, type Harness } from "./harness.ts";
 
 const SECRET = "relay-secret-0123456789abcdef0123456789";
@@ -267,5 +267,38 @@ describe("中转限速与繁忙", () => {
     assert.equal(u.periodOf(new Date(Date.UTC(2026, 11, 14))), "2026-11");
     assert.equal(u.periodOf(new Date(Date.UTC(2026, 11, 15))), "2026-12");
     assert.equal(u.periodOf(new Date(Date.UTC(2026, 0, 3))), "2025-12");
+  });
+
+  it("月流量（网卡口径）：按服务器网卡进+出统计，含中转停止期间的流量；重启后不丢；上传字节不重复计算", () => {
+    const dir = mkdtempSync(join(tmpdir(), "wopan-nic-"));
+    const nicFile = join(dir, "dev");
+    const bootFile = join(dir, "boot");
+    const usageFile = join(dir, "usage.json");
+    const dev = (rx: number, tx: number, loRx = 999) => writeFileSync(nicFile,
+      "Inter-|   Receive |  Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets\n" +
+      `    lo: ${loRx} 1 0 0 0 0 0 0 ${loRx} 1 0 0 0 0 0 0\n` +
+      `  eth0: ${rx} 10 0 0 0 0 0 0 ${tx} 10 0 0 0 0 0 0\n`);
+    const cfg = { monthlyBytes: 10_000, resetDay: 1, usageFile, usageSource: "nic", nicFile, bootFile };
+    dev(1000, 500);
+    writeFileSync(bootFile, "boot-a");
+    assert.equal(readNicBytes(nicFile), 1500); // 不含 lo
+    let u = new Usage(cfg);
+    assert.equal(u.toJSON().usedBytes, 0); // 首次运行从现在开始计
+    dev(3000, 1500, 5e9); // 进 2000 + 出 1000；lo 再多也不算
+    u.add(123_456); // 网卡口径下上传路径的计数被忽略，避免重复
+    u.sample(true);
+    assert.equal(u.toJSON().usedBytes, 3000);
+    u.save();
+    dev(4000, 2000); // 中转停止期间又走了 1500
+    u = new Usage(cfg);
+    assert.equal(u.toJSON().usedBytes, 4500);
+    u.save();
+    writeFileSync(bootFile, "boot-b"); // 服务器重启：计数器从 0 开始
+    dev(700, 300);
+    u = new Usage(cfg);
+    assert.equal(u.toJSON().usedBytes, 5500);
+    dev(5200, 4800); // 超过额度
+    u.sample(true);
+    assert.equal(u.exceeded(), true);
   });
 });
