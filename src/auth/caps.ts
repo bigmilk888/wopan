@@ -16,7 +16,9 @@ import { HttpError } from "../http";
 import { deriveKey, nowSeconds, shortMac, verifyShortMac } from "./keys";
 
 const CAP_TTL = 24 * 3600;
-const ID_RE = /^[A-Za-z0-9_.-]{1,128}$/;
+// 沃盘 file fid is base64 (`/`, `+`, `=`). Directory fid is often "" or "0".
+const ID_RE = /^[A-Za-z0-9_.+/=-]{1,512}$/;
+const FID_RE = /^[A-Za-z0-9_.+/=-]{0,512}$/;
 
 export interface ItemRef {
   id: string;
@@ -58,7 +60,7 @@ export function parseItemRef(raw: unknown, expectType?: 0 | 1): ItemRef & { cap:
   const type = Number(r.type) === 0 ? 0 : 1;
   const parentId = String(r.parent ?? r.parentId ?? "");
   const cap = typeof r.cap === "string" ? r.cap : "";
-  if (!ID_RE.test(id) || !ID_RE.test(fid)) throw new HttpError(400, "项目 ID 格式错误", "bad_request");
+  if (!ID_RE.test(id) || !FID_RE.test(fid)) throw new HttpError(400, "项目 ID 格式错误", "bad_request");
   if (!ID_RE.test(parentId) || !cap || cap.length > 64) throw new HttpError(403, "访问凭证无效或已失效，请刷新列表", "bad_cap");
   if (expectType !== undefined && type !== expectType) throw new HttpError(400, expectType === 0 ? "目标必须是文件夹" : "目标必须是文件", "bad_request");
   return { id, fid, type, parentId, cap };
@@ -71,7 +73,8 @@ export async function verifyCap(ctx: CapContext, ref: ItemRef & { cap: string })
   if (exp < nowSeconds()) throw new HttpError(403, "访问凭证已过期，请刷新列表", "cap_expired");
   const valid = await verifyShortMac(ctx.key, capData(ctx, ref, exp), ref.cap.slice(dot + 1));
   if (!valid) throw new HttpError(403, "访问凭证无效或已失效，请刷新列表", "bad_cap");
-  return { id: ref.id, fid: ref.fid, type: ref.type, parentId: ref.parentId };
+  // Directory listings sign fid "" when 沃盘 sends no file id. Callers still need a non-empty fid.
+  return { id: ref.id, fid: ref.fid || ref.id, type: ref.type, parentId: ref.parentId };
 }
 
 export async function verifyRefs(ctx: CapContext, raw: unknown, max = 500): Promise<ItemRef[]> {
