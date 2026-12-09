@@ -76,3 +76,45 @@ export interface AuditRow extends Required<Omit<AuditEntry, "uid" | "username">>
 export type Result<T> =
   | { ok: true; value: T }
   | { ok: false; status: number; error: string; code: string; retryAfter?: number };
+
+// ---------------------------------------------------------------- live upload status (admin view)
+
+export interface UploadReportTask {
+  name: string;
+  size: number;
+  /** Bytes sent so far (estimate, includes parts in flight). */
+  bytes: number;
+  /** Bytes/second. */
+  rate: number;
+  state: "uploading" | "waiting" | "paused";
+}
+
+export interface UploadReportGroup {
+  name: string;
+  files: number;
+  doneFiles: number;
+  failedFiles: number;
+  size: number;
+  bytes: number;
+  rate: number;
+  paused: boolean;
+  /** Names of the files currently being sent. */
+  now: string[];
+}
+
+/** What one browser tab reports every few seconds while it has uploads. Kept in memory only. */
+export interface UploadReport {
+  uid: string;
+  username: string;
+  client: string;
+  ip: string;
+  agent: string;
+  at: number;
+  tasks: UploadReportTask[];
+  groups: UploadReportGroup[];
+  /** Single files waiting / paused that did not fit in `tasks`. */
+  moreWaiting: number;
+  rate: number;
+  relayOff: boolean;
+  relayPaused: string;
+}

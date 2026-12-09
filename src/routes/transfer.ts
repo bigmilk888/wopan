@@ -233,8 +233,21 @@ export function registerTransferRoutes(router: Router): void {
       partIndex, data, size: expected, contentType: t.ct,
     });
     const done = partIndex === t.tp;
-    if (done) auditUser(a, "upload", `${t.dir}/${t.n}`, true, `size=${t.s}`);
     return json({ ok: true, partIndex, done });
+  });
+
+  // 浏览器在整个文件传完（所有分片都有回执）后调用一次，用来记审计。最后一片可能经中转，Worker 看不到。
+  router.on("POST", "/api/upload/done", async (ctx) => {
+    const a = await authed(ctx);
+    requirePermission(a.user, "write");
+    const body = await readJson(ctx.request);
+    const result = await verifyToken<UploadToken>(await deriveKey(appSecret(ctx.env), "upload"), typeof body.session === "string" ? body.session : "");
+    if (!result.ok) throw new HttpError(403, "上传会话无效或已过期", "bad_upload_session");
+    const t = result.payload;
+    if (t.u !== a.user.id) throw new HttpError(403, "上传会话不属于当前用户", "bad_upload_session");
+    const relayParts = Math.max(0, Math.min(t.tp, Math.floor(Number(body.relayParts) || 0)));
+    auditUser(a, "upload", `${t.dir}/${t.n}`, true, `size=${t.s}${relayParts ? ` relay=${relayParts}/${t.tp}` : ""}`);
+    return json({ ok: true });
   });
 
   // Server-to-server: the upload relay exchanges a browser's signed upload session for the 沃盘
@@ -258,7 +271,8 @@ export function registerTransferRoutes(router: Router): void {
     const prepared = await a.wopan.prepareUpload({
       directoryId: t.dir, fileName: t.n, fileSize: t.s, uniqueId: t.uid, totalPart: t.tp, batchNo: t.bn,
     });
-    audit(ctx, { uid: user.id, username: user.username, action: "upload", target: `${t.dir}/${t.n}`, ok: true, detail: `size=${t.s} via=relay` });
+    // 中转每个会话最多 2 分钟换一次参数，这里记的是「经中转上传中」，不代表传完（传完由浏览器在最后一片后确认）。
+    audit(ctx, { uid: user.id, username: user.username, action: "upload_relay", target: `${t.dir}/${t.n}`, ok: true, detail: `size=${t.s}` });
     return json({
       ...prepared,
       fileName: t.n,

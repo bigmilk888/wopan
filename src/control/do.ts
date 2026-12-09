@@ -13,7 +13,7 @@ import { generatePassword, hashPassword, MIN_REPLACEMENT_PASSWORD_LENGTH, valida
 import { DEFAULT_BASE_URL, pbkdf2Iterations, type Env } from "../env";
 import { b64urlEncode, randomHex } from "../util/encoding";
 import { refreshTokens, type WopanTokens } from "../wopan/protocol";
-import type { AclSnapshot, AuditEntry, AuditRow, Result, Role, UserRecord, UserPatch, NewUser } from "./types";
+import type { AclSnapshot, AuditEntry, AuditRow, NewUser, Result, Role, UploadReport, UserPatch, UserRecord } from "./types";
 import { ROLES } from "./types";
 
 const USERNAME_RE = /^[A-Za-z0-9_.-]{2,32}$/;
@@ -21,6 +21,8 @@ const LOGIN_FREEZE_AFTER = 5;
 const LOGIN_WINDOW = 15 * 60;
 const AUDIT_KEEP = 20_000;
 const REFRESH_FAILURE_COOLDOWN_MS = 30_000;
+/** A browser reports every 5 s; drop it if nothing arrived for this long (tab closed, network gone). */
+const UPLOAD_REPORT_TTL_MS = 20_000;
 
 type Row = Record<string, SqlStorageValue>;
 
@@ -36,6 +38,8 @@ export class ControlPlane extends DurableObject<Env> {
   private sql: SqlStorage;
   private refreshing: Promise<Result<string>> | null = null;
   private lastRefreshFailure = 0;
+  /** Live upload reports keyed by `${uid}:${client}`; memory only, dropped after UPLOAD_REPORT_TTL_MS. */
+  private uploadReports = new Map<string, UploadReport>();
   private bootstrapChecked = "";
   private dummyHash: Promise<{ hash: string; salt: string; iterations: number }> | null = null;
   private auditInserts = 0;
@@ -589,6 +593,25 @@ export class ControlPlane extends DurableObject<Env> {
       }
     })();
     return this.refreshing;
+  }
+
+  // ---------------------------------------------------------------- live upload status
+
+  async reportUploads(r: UploadReport): Promise<void> {
+    const key = `${r.uid}:${r.client}`;
+    if (!r.tasks.length && !r.groups.length && !r.moreWaiting) this.uploadReports.delete(key);
+    else this.uploadReports.set(key, r);
+    if (this.uploadReports.size > 500) this.pruneUploadReports();
+  }
+
+  async listUploads(): Promise<UploadReport[]> {
+    this.pruneUploadReports();
+    return [...this.uploadReports.values()].sort((a, b) => a.username.localeCompare(b.username) || a.at - b.at);
+  }
+
+  private pruneUploadReports(): void {
+    const cutoff = Date.now() - UPLOAD_REPORT_TTL_MS;
+    for (const [k, r] of this.uploadReports) if (r.at < cutoff) this.uploadReports.delete(k);
   }
 
   // ---------------------------------------------------------------- rate limit + audit

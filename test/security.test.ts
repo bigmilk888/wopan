@@ -65,7 +65,7 @@ describe("认证与会话", () => {
       ["GET", "/api/me"], ["GET", "/api/list?id=0&fid=0&cap=x"], ["POST", "/api/mkdir"], ["POST", "/api/rename"],
       ["POST", "/api/delete"], ["POST", "/api/move"], ["POST", "/api/copy"], ["POST", "/api/share"], ["POST", "/api/resolve"],
       ["GET", "/api/account"], ["GET", "/api/file/view?id=a&fid=a&cap=x"], ["GET", "/api/file/download?id=a&fid=a&cap=x"],
-      ["POST", "/api/file/direct"], ["POST", "/api/links"], ["GET", "/api/resolve/dir?s=x&id=x"], ["GET", "/api/resolve/file?t=x"], ["POST", "/api/resolve/links"],
+      ["POST", "/api/file/direct"], ["POST", "/api/links"], ["GET", "/api/resolve/dir?s=x&id=x"], ["GET", "/api/resolve/file?t=x"], ["POST", "/api/resolve/links"], ["POST", "/api/uploads/report"], ["GET", "/api/admin/uploads"], ["POST", "/api/upload/done"],
       ["POST", "/api/upload/init"], ["POST", "/api/upload/part?part=1"], ["PUT", "/api/upload?id=0&fid=0&cap=x&name=a"],
       ["POST", "/api/me/password"], ["POST", "/api/me/logout-all"], ["GET", "/api/admin/users"], ["POST", "/api/admin/users"],
       ["PATCH", "/api/admin/users/0123456789abcdef"], ["DELETE", "/api/admin/users/0123456789abcdef"],

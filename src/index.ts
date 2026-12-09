@@ -8,6 +8,7 @@ import { registerFileRoutes } from "./routes/files";
 import { registerOverviewRoutes } from "./routes/overview";
 import { registerShareRoutes } from "./routes/share";
 import { registerTransferRoutes } from "./routes/transfer";
+import { registerUploadStatusRoutes } from "./routes/uploads";
 
 export { ControlPlane } from "./control/do";
 
@@ -18,6 +19,7 @@ registerTransferRoutes(router);
 registerShareRoutes(router);
 registerOverviewRoutes(router);
 registerAdminRoutes(router);
+registerUploadStatusRoutes(router);
 
 /** Lets the page talk to the upload relay (if configured) without putting its address in the repo. */
 function withRelayCsp(res: Response, env: Env): Response {

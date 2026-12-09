@@ -749,3 +749,16 @@ html.no-dir-upload .dir-upload { display: none !important; }
 .share-name small { font-size: 11px; }
 .share-list > button { margin: 8px auto; display: block; }
 .copy-area { width: 100%; min-height: 180px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+.us-card { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; margin-top: 14px; display: grid; gap: 10px; }
+.us-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.us-head .avatar { width: 26px; height: 26px; font-size: 12px; }
+.us-total { color: var(--primary); }
+.us-row { display: grid; gap: 6px; }
+.us-top { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+.us-top img { width: 20px; height: 20px; flex: none; }
+.us-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.us-rate { flex: none; font-variant-numeric: tabular-nums; color: var(--text-2); font-size: 12px; }
+.us-sub { font-size: 12px; overflow-wrap: anywhere; }
+.up-bar.paused .up-bar-fill { background: #c9ced8; }
+.empty-note { padding: 18px 0 4px; text-align: center; }
