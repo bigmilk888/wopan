@@ -52,6 +52,44 @@ export function setAclCache(value: AclSnapshot): void {
   aclCache = { value, at: Date.now() };
 }
 
+const revokedSids = new Set<string>();
+
+export async function isSessionRevoked(env: Env, sid: string): Promise<boolean> {
+  if (revokedSids.has(sid)) return true;
+  const revoked = await control(env).isSessionRevoked(sid);
+  if (revoked) {
+    revokedSids.add(sid);
+    if (revokedSids.size > 5000) revokedSids.delete(revokedSids.values().next().value as string);
+  }
+  return revoked;
+}
+
+export async function revokeSession(env: Env, sid: string, exp: number): Promise<void> {
+  await control(env).revokeSession(sid, exp);
+  revokedSids.add(sid);
+}
+
+export async function rememberFolderParents(env: Env, pairs: { id: string; parentId: string }[]): Promise<void> {
+  if (!pairs.length) return;
+  await control(env).rememberFolderParents(pairs);
+}
+
+export async function setFolderParents(env: Env, pairs: { id: string; parentId: string }[]): Promise<void> {
+  if (!pairs.length) return;
+  await control(env).setFolderParents(pairs);
+}
+
+export async function resolveChains(env: Env, ids: string[]): Promise<{ id: string; chain: string[]; complete: boolean }[]> {
+  if (!ids.length) return [];
+  return control(env).resolveChains(ids);
+}
+
+export async function bumpAclVersion(env: Env): Promise<AclSnapshot> {
+  const snapshot = await control(env).bumpAclVersion();
+  setAclCache(snapshot);
+  return snapshot;
+}
+
 export async function getLinkVersion(env: Env): Promise<number> {
   if (linkVerCache && Date.now() - linkVerCache.at < LINK_VER_TTL_MS) return linkVerCache.value;
   const value = await control(env).getLinkVersion();

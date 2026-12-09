@@ -23,8 +23,8 @@ export function tamper(token: string, patch: Record<string, unknown>): string {
   return `${b64url(Buffer.from(JSON.stringify(payload)))}.${token.split(".")[1]}`;
 }
 
-export function forgeCap(secret: string, d: { uid: string; rootId: string; aclVersion: number; type: 0 | 1; id: string; fid: string }, exp = Math.ceil((Date.now() / 1000 + 3600) / 3600) * 3600): string {
-  const data = ["v1", d.uid, d.rootId, d.aclVersion, d.type, d.id, d.fid, exp].join("|");
+export function forgeCap(secret: string, d: { uid: string; rootId: string; aclVersion: number; type: 0 | 1; id: string; fid: string; parentId?: string }, exp = Math.ceil((Date.now() / 1000 + 3600) / 3600) * 3600): string {
+  const data = ["v2", d.uid, d.rootId, d.aclVersion, d.type, d.id, d.fid, d.parentId ?? "0", exp].join("|");
   const mac = createHmac("sha256", derive(secret, "cap")).update(data).digest().subarray(0, 16);
   return `${exp.toString(36)}.${b64url(mac)}`;
 }

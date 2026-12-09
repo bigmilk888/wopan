@@ -27,9 +27,9 @@ WOPAN_ZONE_URL = "https://tjupload.pan.wo.cn"
 # 0 = 个人空间，1 = 家庭空间（需同时配置 WOPAN_FAMILY_ID）。
 WOPAN_SPACE_TYPE = "0"
 WOPAN_FAMILY_ID = ""
-# 会话有效期（小时）、文件床链接默认有效期（天，0 = 永久）。
+# 会话有效期（小时）、文件床链接默认有效期（天）。0 = 永久，缺省按 30 天。
 SESSION_TTL_HOURS = "12"
-BED_LINK_TTL_DAYS = "0"
+BED_LINK_TTL_DAYS = "30"
 
 # 机密信息只用 secret 配置，切勿写在这里：
 #   wrangler secret put APP_SECRET        # >= 32 字符随机串，所有签名密钥由它派生

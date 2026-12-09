@@ -9,7 +9,7 @@ import { ADMIN, Client, body, qs, startHarness, type Harness } from "./harness.t
 let h: Harness;
 const clients: Client[] = [];
 const PW = "Str0ng-Test-Password";
-const ref = (it: any) => ({ id: it.id, fid: it.fid, type: it.type, cap: it.cap });
+const ref = (it: any) => ({ id: it.id, fid: it.fid, type: it.type, parent: it.parent, cap: it.cap });
 
 before(async () => {
   h = await startHarness();

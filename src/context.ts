@@ -24,7 +24,7 @@ export interface AuthedCtx extends Ctx {
 }
 
 export function createCtx(env: Env, request: Request, exec: ExecutionContext): Ctx {
-  return { env, request, url: new URL(request.url), exec, ip: clientIp(request), params: {} };
+  return { env, request, url: new URL(request.url), exec, ip: clientIp(request, env.TEST_IP_HEADER === "1"), params: {} };
 }
 
 export function wopanClient(env: Env): WopanClient {

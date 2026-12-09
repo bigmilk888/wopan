@@ -29,11 +29,12 @@ export function str(body: Record<string, unknown>, key: string, max = 1024): str
 }
 
 /** Query-string item reference used by GET endpoints (browser links can't send JSON). */
-export function queryRef(url: URL, type: 0 | 1): { id: string; fid: string; type: 0 | 1; cap: string } {
+export function queryRef(url: URL, type: 0 | 1): { id: string; fid: string; type: 0 | 1; parent: string; cap: string } {
   return {
     id: url.searchParams.get("id") || "",
     fid: url.searchParams.get("fid") || url.searchParams.get("id") || "",
     type,
+    parent: url.searchParams.get("parent") || "",
     cap: url.searchParams.get("cap") || "",
   };
 }

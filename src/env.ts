@@ -19,8 +19,13 @@ export interface Env {
   SESSION_TTL_HOURS?: string;
   PBKDF2_ITERATIONS?: string;
   MAX_UPLOAD_BYTES?: string;
-  /** Default validity of file-bed links in days; 0 = never expire. */
+  /** Default validity of file-bed links in days. Unset = 30. Explicit 0 = never expire. */
   BED_LINK_TTL_DAYS?: string;
+  /**
+   * Test-only. When "1", login rate limits use the X-Test-IP header.
+   * Never set this in production; it lets clients choose their source address.
+   */
+  TEST_IP_HEADER?: string;
 
   CONTROL: DurableObjectNamespace<ControlPlane>;
   ASSETS: Fetcher;
@@ -55,7 +60,7 @@ export function maxUploadBytes(env: Env): number {
 }
 
 export function bedLinkTtlDays(env: Env): number {
-  return intVar(env.BED_LINK_TTL_DAYS, 0, 0, 36500);
+  return intVar(env.BED_LINK_TTL_DAYS, 30, 0, 36500);
 }
 
 export function control(env: Env): DurableObjectStub<ControlPlane> {
