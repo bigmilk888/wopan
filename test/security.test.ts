@@ -562,7 +562,7 @@ describe("媒体直链（/api/file/link）", () => {
     assert.match(csp, /img-src 'self' data: blob: https:\/\/\*\.pan\.wo\.cn:\*;/);
     assert.match(csp, /media-src 'self' blob: https:\/\/\*\.pan\.wo\.cn:\*;/);
     assert.match(csp, /script-src 'self';/);
-    assert.match(csp, /connect-src 'self' https:\/\/upload\.pige\.ink;/);
+    assert.match(csp, /connect-src 'self';/, "未配置中转时只允许本站");
   });
 });
 

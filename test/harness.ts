@@ -48,6 +48,7 @@ compatibility_date = "2026-07-07"
 directory = ${JSON.stringify(opts.assets ?? join(ROOT, "public"))}
 binding = "ASSETS"
 not_found_handling = "none"
+run_worker_first = ["/", "/index.html"]
 [[durable_objects.bindings]]
 name = "CONTROL"
 class_name = "ControlPlane"

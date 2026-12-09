@@ -1,6 +1,6 @@
 # 经 Cloudflare 代理（橙色云）时使用：Caddy 自动申请证书（HTTP-01 经 Cloudflare 转到本机 80 端口）。
 # Cloudflare SSL 模式用「完全」或「完全（严格）」。
-upload.pige.ink {
+upload.example.com {
 	request_body {
 		max_size 9MB
 	}

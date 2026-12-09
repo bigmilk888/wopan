@@ -73,6 +73,15 @@ const viaWorker = (c: Client, session: string, part: number, data: Buffer) =>
 const node = (name: string) => [...h.mock.nodes.values()].find((n) => n.name === name);
 
 describe("上传中转", () => {
+  it("配置中转后首页 CSP 自动放行中转地址（地址不写在 _headers 里）", async () => {
+    for (const path of ["/", "/index.html"]) {
+      const csp = (await fetch(`${h.base}${path}`)).headers.get("content-security-policy") || "";
+      assert.ok(csp.includes(`connect-src 'self' ${new URL(main.url).origin};`), csp);
+    }
+    const other = (await fetch(`${h.base}/app.js`)).headers.get("content-security-policy") || "";
+    assert.ok(other.includes("connect-src 'self';"));
+  });
+
   it("upload/init 返回中转地址", async () => {
     const s = await init(admin, "probe.bin", 10);
     assert.equal(s.relay, main.url);

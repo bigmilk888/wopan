@@ -3,7 +3,7 @@
  * Worker path slowed to 1 MB/s and the relay capped at 40 Mbps, so the browser's dual-channel
  * scheduling can be watched.   node test/dev-relay.ts   (log in with the test admin from harness.ts)
  */
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -21,8 +21,6 @@ const relayUrl = `http://127.0.0.1:${(relay.server.address() as AddressInfo).por
 
 const assets = mkdtempSync(join(tmpdir(), "wopan-assets-"));
 cpSync(join(ROOT, "public"), assets, { recursive: true });
-const hp = join(assets, "_headers");
-writeFileSync(hp, readFileSync(hp, "utf8").replace("connect-src 'self'", `connect-src 'self' ${relayUrl}`));
 
 const h = await startHarness({ RELAY_URL: relayUrl, RELAY_SECRET: SECRET, WOPAN_ZONE_URL: "" }, { assets });
 cfg.workerUrl = h.base;

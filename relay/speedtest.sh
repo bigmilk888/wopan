@@ -4,7 +4,9 @@
 #   RELAY_SECRET=<密钥> bash relay/speedtest.sh [中转地址]
 #   RELAY_SSH=root@<服务器IP> bash relay/speedtest.sh      # 自动用 ssh 从服务器读取密钥
 set -euo pipefail
-URL="${1:-https://upload.pige.ink}/speedtest"
+BASE="${1:-${RELAY_URL:-}}"
+[ -n "$BASE" ] || { echo "用法：bash relay/speedtest.sh https://upload.example.com（或设置 RELAY_URL）"; exit 1; }
+URL="${BASE%/}/speedtest"
 if [ -z "${RELAY_SECRET:-}" ] && [ -n "${RELAY_SSH:-}" ]; then
   RELAY_SECRET="$(ssh "$RELAY_SSH" "sed -n 's/^RELAY_SECRET=//p' /opt/wopan-relay/.env")"
 fi
