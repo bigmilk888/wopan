@@ -698,8 +698,9 @@
   }
 
   // ------------------------------------------------------------------ uploads
-  // connRate：实测的「Worker → 云盘」单连接上传速度（字节/秒），初始按实测约 0.3 MB/s。
-  const uploads = { queue: [], active: 0, max: 3, reloadTimer: null, connRate: 0.3 * 1024 * 1024 };
+  // connRate：实测的「Worker → 云盘」单连接上传速度（字节/秒），初始保守按 0.2 MB/s，之后用本机保存的实测值。
+  const savedRate = Number((() => { try { return localStorage.getItem('wopan.connRate'); } catch (_) { return 0; } })());
+  const uploads = { queue: [], active: 0, max: 3, reloadTimer: null, connRate: savedRate > 16 * 1024 && savedRate < 64 * 1024 * 1024 ? savedRate : 0.2 * 1024 * 1024 };
   // 单个文件同时上传的分片数，以及所有文件合计同时在传的分片上限。
   // 实测：每个分片单连接约 0.3 MB/s，9 路并发时单片耗时不变，云盘也接受乱序分片。
   const PART_CONCURRENCY = 8;
@@ -804,14 +805,19 @@
     let doneBytes = 0;
     let note = '';
     // 浏览器的上传进度只代表数据到了 Cloudflare 边缘，真正转给云盘要慢得多，且分片要整片完成才有回执。
-    // 所以进行中的分片按「已用时间 × 实测单连接速度」估算，不超过浏览器已发出的量，也不超过该片的 95%；
-    // 单连接速度每完成一片就按实测值校准，并在后续文件间沿用。
+    // 进行中的分片按「已用时间 / 预计耗时」估算：预计耗时内线性走到 80%，超时后缓慢逼近 99%，
+    // 线路比预期慢时也不会卡住；不超过浏览器已发出的量。单连接速度按完成的分片校准并保存在本机。
+    const partFraction = (t, expected) => {
+      if (t <= expected * 0.8) return t / expected;
+      return 0.8 + 0.19 * (1 - Math.exp(-(t - expected * 0.8) / (expected * 0.6)));
+    };
     const estimate = () => {
       const now = Date.now();
       let bytes = doneBytes;
       for (let i = 1; i <= total; i++) {
         if (!sentAt[i]) continue;
-        bytes += Math.min(loaded[i], uploads.connRate * (now - sentAt[i]) / 1000, sizes[i] * 0.95);
+        const expected = Math.max(3, sizes[i] / uploads.connRate);
+        bytes += Math.min(loaded[i], sizes[i] * partFraction((now - sentAt[i]) / 1000, expected));
       }
       return bytes;
     };
@@ -822,7 +828,7 @@
       const secs = (Date.now() - started) / 1000;
       const speed = secs >= 2 ? `，${formatSize(bytes / secs)}/s` : '';
       task.bar.style.width = `${pct.toFixed(1)}%`;
-      setTask(task, note || `上传中 ${pct.toFixed(0)}%（${doneParts}/${total} 分片${speed}）`);
+      setTask(task, note || `上传中 ${pct.toFixed(0)}%（已完成 ${doneParts}/${total} 片${speed}）`);
     };
     const ticker = setInterval(showProgress, 1000);
     const stopped = () => task.cancelled || task.failed;
@@ -854,7 +860,10 @@
       }
       const secs = Math.max(1, (Date.now() - sentAt[i]) / 1000);
       // 只用接近整片大小的分片校准（末尾小分片耗时主要是固定开销）。
-      if (blob.size >= init.partSize / 2) uploads.connRate = uploads.connRate * 0.5 + (blob.size / secs) * 0.5;
+      if (blob.size >= init.partSize / 2) {
+        uploads.connRate = uploads.connRate * 0.5 + (blob.size / secs) * 0.5;
+        try { localStorage.setItem('wopan.connRate', String(Math.round(uploads.connRate))); } catch (_) { /* ignore */ }
+      }
       sentAt[i] = 0;
       loaded[i] = 0;
       doneBytes += blob.size;
