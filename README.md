@@ -120,7 +120,7 @@ npm run deploy                            # 先 typecheck + 测试，再 wrangle
 | GET | `/b/<token>[?mode=proxy\|download]` | 签名 | 文件床 |
 | POST | `/api/resolve` | read | 解析沃盘分享链接（每人每分钟 20 次） |
 | GET | `/api/account` | read | 云盘容量 |
-| GET | `/api/traffic` | read | 剩余高速流量（上传中转的月流量额度与已用量；未配置中转时 `configured: false`） |
+| GET | `/api/traffic` | read | 高速通道当月余量（上传中转的月流量额度与已用量；未配置中转时 `configured: false`） |
 | * | `/api/admin/users[/:id[/revoke]]` · `/api/admin/acl[/:folderId]` · `/api/admin/wopan[/sms\|/login\|/refresh]` · `/api/admin/audit` · `/api/admin/links/revoke-all` | admin | 管理 |
 
 ## 已知限制
