@@ -57,7 +57,14 @@ export interface UploadPartInput {
   totalPart: number;
   batchNo: string;
   partIndex: number;
-  data: Uint8Array;
+  /**
+   * Part bytes. A ReadableStream (the client's request body) is piped straight to 沃盘 without
+   * entering JS, which keeps CPU time per part at a few ms; it can be sent only once, so the
+   * client retries on failure. A Uint8Array is buffered and retried here.
+   */
+  data: Uint8Array | ReadableStream<Uint8Array>;
+  /** Exact byte length of `data`. */
+  size: number;
   contentType: string;
 }
 
@@ -291,37 +298,58 @@ export class WopanClient {
       throw new HttpError(502, `分片 ${input.partIndex} 上传准备失败，请重试`, "upload_prepare");
     }
 
+    const multipart = buildMultipart(
+      [
+        ["uniqueId", input.uniqueId],
+        ["accessToken", accessToken],
+        ["fileName", input.fileName],
+        ["psToken", "undefined"],
+        ["fileSize", String(input.fileSize)],
+        ["totalPart", String(input.totalPart)],
+        ["channel", CHANNEL_WOCLOUD],
+        ["directoryId", input.directoryId],
+        ["fileInfo", encryptedInfo],
+        ["partSize", String(input.size)],
+        ["partIndex", String(input.partIndex)],
+      ],
+      { field: "file", fileName: input.fileName, contentType: input.contentType || "application/octet-stream" },
+    );
+    const headers = { ...commonHeaders(), "Content-Type": `multipart/form-data; boundary=${multipart.boundary}` };
+    const total = multipart.head.byteLength + input.size + multipart.tail.byteLength;
+
+    if (input.data instanceof ReadableStream) {
+      const { readable, writable } = new FixedLengthStream(total);
+      const source = input.data;
+      const pump = (async () => {
+        const w = writable.getWriter();
+        await w.write(multipart.head);
+        w.releaseLock();
+        await source.pipeTo(writable, { preventClose: true });
+        const w2 = writable.getWriter();
+        await w2.write(multipart.tail);
+        await w2.close();
+      })();
+      pump.catch(() => {}); // surfaced through fetch / the await below
+      try {
+        const res = await fetch(url, { method: "POST", headers, body: readable });
+        await pump;
+        return await this.readPartResponse(res, input.partIndex);
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        console.error("upload part stream failed", input.partIndex, describeError(error));
+        throw new HttpError(502, `分片 ${input.partIndex} 上传失败，请重试`, "upstream");
+      }
+    }
+
+    const body = new Uint8Array(total);
+    body.set(multipart.head, 0);
+    body.set(input.data, multipart.head.byteLength);
+    body.set(multipart.tail, multipart.head.byteLength + input.size);
     let lastError: unknown;
     for (let attempt = 0; attempt <= UPLOAD_RETRY_TIMES; attempt++) {
-      const form = new FormData();
-      form.set("uniqueId", input.uniqueId);
-      form.set("accessToken", accessToken);
-      form.set("fileName", input.fileName);
-      form.set("psToken", "undefined");
-      form.set("fileSize", String(input.fileSize));
-      form.set("totalPart", String(input.totalPart));
-      form.set("channel", CHANNEL_WOCLOUD);
-      form.set("directoryId", input.directoryId);
-      form.set("fileInfo", encryptedInfo);
-      form.set("partSize", String(input.data.byteLength));
-      form.set("partIndex", String(input.partIndex));
-      form.set("file", new Blob([input.data], { type: input.contentType || "application/octet-stream" }), input.fileName);
       try {
-        const res = await fetch(url, { method: "POST", headers: commonHeaders(), body: form });
-        const text = await res.text();
-        if (!res.ok) throw new HttpError(502, `分片 ${input.partIndex} 上传失败（上游 HTTP ${res.status}）`, "upstream");
-        let parsed: JsonObject;
-        try {
-          parsed = JSON.parse(text) as JsonObject;
-        } catch {
-          throw new HttpError(502, `分片 ${input.partIndex} 上传失败（上游响应格式错误）`, "upstream");
-        }
-        const code = pickString(parsed, ["code"]);
-        if (code !== "0000") {
-          console.error("upload part rejected", input.partIndex, text.slice(0, 500));
-          throw new HttpError(502, `分片 ${input.partIndex} 上传被拒绝：${code ?? "未知错误"}`, "upstream_rejected");
-        }
-        return parsed;
+        const res = await fetch(url, { method: "POST", headers, body });
+        return await this.readPartResponse(res, input.partIndex);
       } catch (error) {
         lastError = error;
         if (error instanceof HttpError && error.code === "upstream_rejected") throw error;
@@ -330,6 +358,41 @@ export class WopanClient {
     }
     throw lastError instanceof HttpError ? lastError : new HttpError(502, `分片 ${input.partIndex} 上传失败`, "upstream");
   }
+
+  private async readPartResponse(res: Response, partIndex: number): Promise<JsonObject> {
+    const text = await res.text();
+    if (!res.ok) throw new HttpError(502, `分片 ${partIndex} 上传失败（上游 HTTP ${res.status}）`, "upstream");
+    let parsed: JsonObject;
+    try {
+      parsed = JSON.parse(text) as JsonObject;
+    } catch {
+      throw new HttpError(502, `分片 ${partIndex} 上传失败（上游响应格式错误）`, "upstream");
+    }
+    const code = pickString(parsed, ["code"]);
+    if (code !== "0000") {
+      console.error("upload part rejected", partIndex, text.slice(0, 500));
+      throw new HttpError(502, `分片 ${partIndex} 上传被拒绝：${code ?? "未知错误"}`, "upstream_rejected");
+    }
+    return parsed;
+  }
+}
+
+/** Escapes a multipart header parameter the way browsers' FormData does (HTML spec). */
+function headerParam(value: string): string {
+  return value.replace(/\r/g, "%0D").replace(/\n/g, "%0A").replace(/"/g, "%22");
+}
+
+/** multipart/form-data framing around a single file field that is sent separately. */
+function buildMultipart(fields: [string, string][], file: { field: string; fileName: string; contentType: string }): { boundary: string; head: Uint8Array; tail: Uint8Array } {
+  const boundary = `----WopanWorker${randomHex(16)}`;
+  let head = "";
+  for (const [name, value] of fields) {
+    head += `--${boundary}\r\nContent-Disposition: form-data; name="${headerParam(name)}"\r\n\r\n${value}\r\n`;
+  }
+  const ct = file.contentType.replace(/[\r\n]/g, "");
+  head += `--${boundary}\r\nContent-Disposition: form-data; name="${headerParam(file.field)}"; filename="${headerParam(file.fileName)}"\r\nContent-Type: ${ct}\r\n\r\n`;
+  const enc = new TextEncoder();
+  return { boundary, head: enc.encode(head), tail: enc.encode(`\r\n--${boundary}--\r\n`) };
 }
 
 function normalizeItem(raw: JsonObject): WopanItem | null {

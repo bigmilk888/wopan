@@ -182,7 +182,10 @@ export class MockWopan {
 
     if (path === "/openapi/client/upload2C") {
       this.count("upload2C");
+      // Be as strict as a real upstream may be: a fixed-length body is required.
+      if (!req.headers["content-length"] || req.headers["transfer-encoding"]) return this.send(res, { code: "1411", msg: "content-length required" });
       const raw = await this.body(req);
+      if (raw.length !== Number(req.headers["content-length"])) return this.send(res, { code: "1400", msg: "length mismatch" });
       const form = await new Request("http://x/", { method: "POST", headers: { "content-type": String(req.headers["content-type"]) }, body: raw }).formData();
       const token = String(form.get("accessToken"));
       if (token !== this.state.accessToken) return this.send(res, { code: "1004", msg: "token invalid" });
@@ -190,7 +193,8 @@ export class MockWopan {
       const uniqueId = String(form.get("uniqueId"));
       const partIndex = Number(form.get("partIndex"));
       const total = Number(form.get("totalPart"));
-      const file = form.get("file") as Blob;
+      const file = form.get("file") as File;
+      if (file.name !== String(form.get("fileName"))) return this.send(res, { code: "1003", msg: "filename mismatch" });
       const buf = Buffer.from(await file.arrayBuffer());
       if (Number(form.get("partSize")) !== buf.length) return this.send(res, { code: "1002", msg: "partSize mismatch" });
       if (!this.nodes.has(info.directoryId) && info.directoryId !== "0") return this.send(res, { code: "1003", msg: "no such dir" });

@@ -234,10 +234,14 @@ export function registerTransferRoutes(router: Router): void {
     const partIndex = Number(ctx.url.searchParams.get("part"));
     if (!Number.isInteger(partIndex) || partIndex < 1 || partIndex > t.tp) throw new HttpError(400, "分片序号无效", "bad_request");
     const expected = partIndex < t.tp ? PART_SIZE : t.s - PART_SIZE * (t.tp - 1);
-    const data = await readExact(ctx.request, expected);
+    // With an exact Content-Length the body is streamed to 沃盘 untouched (HTTP framing and
+    // FixedLengthStream both enforce the length). Without one, buffer and check it here.
+    const declared = ctx.request.headers.get("Content-Length");
+    if (declared !== null && Number(declared) !== expected) throw new HttpError(400, `分片大小应为 ${expected} 字节`, "bad_part_size");
+    const data = declared !== null && ctx.request.body ? ctx.request.body : await readExact(ctx.request, expected);
     await a.wopan.uploadPart({
       directoryId: t.dir, fileName: t.n, fileSize: t.s, uniqueId: t.uid, totalPart: t.tp, batchNo: t.bn,
-      partIndex, data, contentType: t.ct,
+      partIndex, data, size: expected, contentType: t.ct,
     });
     const done = partIndex === t.tp;
     if (done) auditUser(a, "upload", `${t.dir}/${t.n}`, true, `size=${t.s}`);
@@ -263,7 +267,7 @@ export function registerTransferRoutes(router: Router): void {
       partIndex++;
       await a.wopan.uploadPart({
         directoryId: dir.id, fileName, fileSize, uniqueId: ids.uniqueId, totalPart: ids.totalPart, batchNo: ids.batchNo,
-        partIndex, data: chunk, contentType,
+        partIndex, data: chunk, size: chunk.byteLength, contentType,
       });
     }
     if (partIndex !== ids.totalPart) throw new HttpError(400, "上传数据不完整", "bad_request");

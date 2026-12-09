@@ -59,3 +59,65 @@ describe("上传区域查询（GetZoneInfo）", () => {
     assert.equal(h.mock.state.calls.GetZoneInfo, N, "解析出的区域地址被缓存复用");
   });
 });
+
+describe("分片传输", () => {
+  const PART = 8 * 1024 * 1024;
+  const make = (size: number, seed: number) => {
+    const b = Buffer.alloc(size);
+    for (let i = 0; i < size; i++) b[i] = (i * 29 + seed) & 0xff;
+    return b;
+  };
+  async function init(name: string, size: number) {
+    const root = (await body(await admin.get("/api/me"))).root;
+    return body(await admin.post("/api/upload/init", { dir: ref(root), fileName: name, fileSize: size }));
+  }
+  const sendPart = (session: string, i: number, payload: BodyInit, extra: Record<string, string> = {}, init: RequestInit = {}) =>
+    fetch(`${h.base}/api/upload/part?part=${i}`, {
+      method: "POST",
+      body: payload,
+      headers: { Cookie: admin.cookie, "X-Upload-Session": session, "X-Wopan-Request": "1", "Content-Type": "application/octet-stream", ...extra },
+      ...init,
+    });
+
+  it("前面的分片乱序并发上传，最后一片单独上传，内容完整", async () => {
+    const size = 3 * PART + 12345;
+    const data = make(size, 3);
+    const s = await init("并发分片.bin", size);
+    assert.equal(s.totalPart, 4);
+    const slice = (i: number) => data.subarray((i - 1) * PART, Math.min(i * PART, size));
+    const rs = await Promise.all([3, 1, 2].map((i) => sendPart(s.session, i, slice(i))));
+    for (const r of rs) assert.equal(r.status, 200, await r.clone().text());
+    const last = await sendPart(s.session, 4, slice(4));
+    assert.equal(last.status, 200, await last.clone().text());
+    assert.equal((await body(last)).done, true);
+    const node = [...h.mock.nodes.values()].find((n) => n.name === "并发分片.bin");
+    assert.ok(node);
+    assert.ok(node.content.equals(data), "内容逐字节一致");
+  });
+
+  it("没有 Content-Length（分块传输）时回退为缓冲校验，仍然正确", async () => {
+    const data = make(5000, 9);
+    const s = await init("chunked.bin", data.length);
+    const stream = new ReadableStream({ start(c) { c.enqueue(data.subarray(0, 2000)); c.enqueue(data.subarray(2000)); c.close(); } });
+    const r = await sendPart(s.session, 1, stream as any, {}, { duplex: "half" } as any);
+    assert.equal(r.status, 200, await r.clone().text());
+    const node = [...h.mock.nodes.values()].find((n) => n.name === "chunked.bin");
+    assert.ok(node?.content.equals(data));
+
+    const s2 = await init("chunked-short.bin", 5000);
+    const short = new ReadableStream({ start(c) { c.enqueue(data.subarray(0, 4000)); c.close(); } });
+    const r2 = await sendPart(s2.session, 1, short as any, {}, { duplex: "half" } as any);
+    assert.equal(r2.status, 400, "分块传输长度不符 → 400");
+  });
+
+  it("特殊字符文件名在 multipart 中正确转义", async () => {
+    const name = "分号;等号=与%号 名(1).txt";
+    const data = Buffer.from("hello multipart");
+    const s = await init(name, data.length);
+    const r = await sendPart(s.session, 1, data);
+    assert.equal(r.status, 200, await r.clone().text());
+    const node = [...h.mock.nodes.values()].find((n) => n.content.equals(data));
+    assert.ok(node, "内容到达上游");
+    assert.equal(node.name, name, "文件名原样到达");
+  });
+});

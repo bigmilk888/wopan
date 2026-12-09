@@ -691,6 +691,19 @@
 
   // ------------------------------------------------------------------ uploads
   const uploads = { queue: [], active: 0, max: 3, reloadTimer: null };
+  // 单个文件同时上传的分片数，以及所有文件合计同时在传的分片上限。
+  // 实测：每个分片单连接约 0.3 MB/s，9 路并发时单片耗时不变，云盘也接受乱序分片。
+  const PART_CONCURRENCY = 8;
+  const MAX_PARTS_IN_FLIGHT = 8;
+  const partSlots = { active: 0, waiters: [] };
+  const acquirePartSlot = () => {
+    if (partSlots.active < MAX_PARTS_IN_FLIGHT) { partSlots.active++; return Promise.resolve(); }
+    return new Promise((resolve) => partSlots.waiters.push(resolve));
+  };
+  const releasePartSlot = () => {
+    const next = partSlots.waiters.shift();
+    if (next) next(); else partSlots.active--;
+  };
 
   function enqueueUploads(fileList) {
     if (!can('write')) return toast('没有上传权限', 'error');
@@ -706,10 +719,10 @@
         h('div', { class: 'row' }, h('span', { class: 'fname', text: file.name, title: file.name }), cancel),
         h('div', { class: 'row muted' }, status, h('span', { text: `${formatSize(file.size)} → ${dir.name}` })),
         h('div', { class: 'track' }, bar));
-      const task = { file, dir, el, bar, status, xhr: null, cancelled: false, done: false };
+      const task = { file, dir, el, bar, status, xhrs: new Set(), cancelled: false, failed: false, done: false };
       cancel.onclick = () => {
         task.cancelled = true;
-        if (task.xhr) task.xhr.abort();
+        for (const x of task.xhrs) x.abort();
         if (!task.done) setTask(task, '已取消', 'error');
         cancel.remove();
       };
@@ -744,7 +757,8 @@
   function sendPart(task, session, index, blob, onProgress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      task.xhr = xhr;
+      task.xhrs.add(xhr);
+      xhr.onloadend = () => task.xhrs.delete(xhr);
       xhr.open('POST', `/api/upload/part?part=${index}`);
       xhr.setRequestHeader('X-Wopan-Request', '1');
       xhr.setRequestHeader('X-Upload-Session', session);
@@ -772,26 +786,59 @@
     if (file.size === 0) throw new Error('不支持上传 0 字节文件');
     setTask(task, '准备中');
     const init = await api('POST', '/api/upload/init', { dir: refOf(dir), fileName: file.name, fileSize: file.size, contentType: file.type || 'application/octet-stream' });
-    let uploaded = 0;
-    for (let i = 1; i <= init.totalPart; i++) {
-      if (task.cancelled) return;
+    const total = init.totalPart;
+    const loaded = new Array(total + 1).fill(0);
+    const started = Date.now();
+    let doneParts = 0;
+    let doneBytes = 0;
+    const showProgress = () => {
+      // 浏览器发出的字节会先被 Cloudflare 边缘缓存，再慢慢转给云盘；
+      // 已完成的分片算满，进行中的分片只算一半，速度只按已完成的分片计算。
+      let inflight = 0;
+      for (let i = 1; i <= total; i++) inflight += loaded[i];
+      const pct = Math.min(100, ((doneBytes + inflight / 2) / file.size) * 100);
+      const secs = (Date.now() - started) / 1000;
+      const speed = doneBytes && secs > 2 ? `，${formatSize(doneBytes / secs)}/s` : '';
+      task.bar.style.width = `${pct.toFixed(1)}%`;
+      setTask(task, `上传中 ${pct.toFixed(0)}%（${doneParts}/${total} 分片${speed}）`);
+    };
+    const stopped = () => task.cancelled || task.failed;
+    const uploadPart = async (i) => {
       const blob = file.slice((i - 1) * init.partSize, Math.min(i * init.partSize, file.size));
-      for (let attempt = 0; ; attempt++) {
-        try {
-          await sendPart(task, init.session, i, blob, (loaded) => {
-            const pct = file.size ? Math.min(100, ((uploaded + loaded) / file.size) * 100) : 100;
-            task.bar.style.width = `${pct.toFixed(1)}%`;
-            setTask(task, `上传中 ${pct.toFixed(0)}%（分片 ${i}/${init.totalPart}）`);
-          });
-          break;
-        } catch (e) {
-          const retryable = e.status === 0 || e.status >= 500;
-          if (task.cancelled || !retryable || e.code === 'aborted' || attempt >= 2) throw e;
-          setTask(task, `分片 ${i} 失败，重试中…`);
-          await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+      await acquirePartSlot();
+      try {
+        for (let attempt = 0; ; attempt++) {
+          if (stopped()) throw new ApiError(0, '已取消', 'aborted');
+          try {
+            await sendPart(task, init.session, i, blob, (n) => { loaded[i] = n; showProgress(); });
+            break;
+          } catch (e) {
+            loaded[i] = 0;
+            const retryable = e.status === 0 || e.status >= 500;
+            if (stopped() || !retryable || e.code === 'aborted' || attempt >= 2) throw e;
+            setTask(task, `分片 ${i} 失败，重试中…`);
+            await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+          }
         }
+      } finally {
+        releasePartSlot();
       }
-      uploaded += blob.size;
+      loaded[i] = 0;
+      doneBytes += blob.size;
+      doneParts++;
+      showProgress();
+    };
+    // 云盘单连接很慢（约 0.3 MB/s），所有分片并行发送；云盘在收齐全部分片后合并，与顺序无关。
+    const queue = Array.from({ length: total }, (_, k) => k + 1);
+    try {
+      await Promise.all(Array.from({ length: Math.min(PART_CONCURRENCY, queue.length) }, async () => {
+        while (queue.length && !stopped()) await uploadPart(queue.shift());
+      }));
+      if (task.cancelled) return;
+    } catch (e) {
+      task.failed = true;
+      for (const x of task.xhrs) x.abort();
+      throw e;
     }
     task.done = true;
     task.bar.style.width = '100%';
