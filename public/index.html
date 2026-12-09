@@ -138,6 +138,7 @@
             <span class="stat-icon bolt-icon"><i data-icon="bolt"></i></span>
             <span class="stat-title">高速通道当月余量</span>
             <span class="chip" id="trafficChip"></span>
+            <label class="mini-switch" id="relaySwitch" title="使用高速通道（只对本浏览器生效）"><input type="checkbox" id="relayToggle" aria-label="使用高速通道" checked><span></span></label>
             <button class="icon-btn small" id="trafficHelp" type="button" title="什么是高速流量" aria-label="什么是高速流量"><i data-icon="info"></i></button>
           </div>
           <div class="storage-body">
@@ -245,6 +246,7 @@
       <b id="uploadSummary">传输列表</b>
       <small id="uploadSub" class="muted"></small>
     </div>
+    <button class="icon-btn small" id="uploadPauseAll" title="全部暂停" aria-label="全部暂停" hidden><i data-icon="pause"></i></button>
     <button class="icon-btn small" id="uploadClear" title="清除已完成" aria-label="清除已完成"><i data-icon="trash"></i></button>
     <button class="icon-btn small" id="uploadClose" title="收起" aria-label="收起"><i data-icon="chevronDown"></i></button>
   </div>

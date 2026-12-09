@@ -81,6 +81,7 @@
     info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5.5M12 7.8h.01',
     server: 'M4.5 4h15a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM4.5 13h15a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM7.5 7.5h.01M7.5 16.5h.01',
     play: 'M8 5.5v13l10.5-6.5z',
+    pause: 'M8.5 5.5v13M15.5 5.5v13',
   };
   function iconSvg(name) {
     const def = ICONS[name] || ICONS.info;
@@ -569,6 +570,7 @@
     const t = stats.traffic;
     if (!t) return { key: 'loading' };
     if (!t.configured) return { key: 'off', chip: '未启用', cls: 'warn', note: '管理员未开启高速通道，上传全部走标准通道（速度较慢），功能不受影响。' };
+    if (relay.off) return { key: 'manual', chip: '已关闭', cls: 'warn', note: '已关闭，上传全走标准通道（较慢）。开关只对本浏览器生效' };
     if (!t.available) return { key: 'down', chip: '连接中断', cls: 'bad', note: '高速通道暂时连不上，上传自动改走标准通道，可以照常上传，只是速度变慢。' };
     if (t.exceeded || (t.quotaBytes && t.remainingBytes <= 0)) return { key: 'empty', chip: '已用完', cls: 'bad', note: `本月高速流量已用完。上传仍可正常使用，只是速度变慢；${resetText(t)}恢复高速。` };
     if (Date.now() < relay.downUntil) return { key: 'paused', chip: '暂停中', cls: 'warn', note: `${relay.reason || '高速通道暂停'}，本机暂时只走标准通道（速度变慢），稍后自动恢复。` };
@@ -594,10 +596,14 @@
     });
   }
   $('trafficHelp').onclick = trafficHelp;
+  $('relayToggle').onchange = (e) => setRelayOff(!e.target.checked);
   function renderTraffic() {
     const t = stats.traffic;
     const st = trafficState();
     const chip = $('trafficChip');
+    $('relaySwitch').hidden = !t || !t.configured;
+    $('relayToggle').checked = !relay.off;
+    $('trafficCard').classList.toggle('relay-off', relay.off);
     chip.textContent = st.chip || '';
     chip.className = `chip ${st.cls || ''}`;
     $('trafficNote').textContent = st.note || '用完后仍可上传，只是速度变慢';
@@ -901,7 +907,7 @@
     const isDir = it.type === 0;
     return [
       isDir ? { label: '打开', icon: 'folder', onClick: () => enter(it) } : { label: '预览', icon: 'eye', onClick: () => preview(it) },
-      isDir ? { label: '打包下载', icon: 'download', onClick: () => packDownload([it]) } : { label: '下载', icon: 'download', onClick: () => download(it) },
+      isDir ? { label: '下载文件夹', icon: 'download', onClick: () => packDownload([it]) } : { label: '下载', icon: 'download', onClick: () => download(it) },
       !isDir && { label: '通过服务器下载', icon: 'server', onClick: () => download(it, true) },
       can('share') && { label: '分享 / 链接', icon: 'share', onClick: () => shareDialog([it]) },
       can('write') && '-',
@@ -970,17 +976,242 @@
     a.remove();
   }
 
+  // ---- 文件夹 / 多选下载
+  // 联通的打包下载（packdown）现在只返回一个空壳 zip（只有文件名、内容 0 字节），所以改在浏览器里逐个下载：
+  //  - 电脑版 Chrome / Edge：选一个本地文件夹，按原目录结构逐个写进去（不限大小，同名同大小的文件会跳过，可断点续下）；
+  //  - 其他浏览器：在内存里打成 zip（不压缩），限 1 GB 以内。
+  const ZIP_MAX_BYTES = 1024 ** 3;
+  const safeName = (n) => {
+    const v = String(n).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/[. ]+$/, '');
+    return !v || v === '.' || v === '..' ? '_' : v;
+  };
+  async function collectDownload(items, onProgress) {
+    const files = [];
+    const dirs = [];
+    const walk = async (dir, prefix) => {
+      dirs.push(prefix);
+      for (let page = 0; page < 1000; page++) {
+        const data = await api('GET', `/api/list?${qs(dir, { page: String(page), pageSize: '200' })}`, undefined, { noCapRecovery: true });
+        for (const it of data.items || []) {
+          if (it.type === 0) await walk(it, `${prefix}${safeName(it.name)}/`);
+          else { files.push({ item: it, path: prefix + safeName(it.name) }); onProgress(files.length); }
+        }
+        if (!data.hasMore) break;
+      }
+    };
+    for (const it of items) {
+      if (it.type === 0) await walk(it, `${safeName(it.name)}/`);
+      else files.push({ item: it, path: safeName(it.name) });
+    }
+    return { files, dirs };
+  }
+  async function fetchFile(it, signal) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const res = await fetch(`/api/file/download?${qs(it, { name: it.name, mode: 'proxy' })}`, { signal, credentials: 'same-origin' });
+        if (!res.ok || !res.body) {
+          let msg = `HTTP ${res.status}`;
+          try { msg = (await res.json()).error || msg; } catch (_) { /* ignore */ }
+          throw new Error(msg);
+        }
+        return res;
+      } catch (e) {
+        if (signal.aborted || attempt >= 2) throw e;
+        await sleep(1500 * (attempt + 1));
+      }
+    }
+  }
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  const crc32 = (crc, buf) => { let c = crc ^ 0xffffffff; for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  // 不压缩（store）的 zip；条目 { path, dir?, crc, size, blob }
+  function buildZip(entries) {
+    const enc = new TextEncoder();
+    const d = new Date();
+    const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    const date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    const parts = [];
+    const central = [];
+    let offset = 0;
+    for (const e of entries) {
+      const name = enc.encode(e.path);
+      const lh = new DataView(new ArrayBuffer(30));
+      lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+      lh.setUint16(10, time, true); lh.setUint16(12, date, true); lh.setUint32(14, e.crc || 0, true);
+      lh.setUint32(18, e.size || 0, true); lh.setUint32(22, e.size || 0, true); lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+      parts.push(lh.buffer, name);
+      if (e.blob) parts.push(e.blob);
+      const ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true);
+      ch.setUint16(12, time, true); ch.setUint16(14, date, true); ch.setUint32(16, e.crc || 0, true);
+      ch.setUint32(20, e.size || 0, true); ch.setUint32(24, e.size || 0, true); ch.setUint16(28, name.length, true);
+      ch.setUint32(38, e.dir ? 0x10 : 0, true); ch.setUint32(42, offset, true);
+      central.push(ch.buffer, name);
+      offset += 30 + name.length + (e.size || 0);
+    }
+    const cdSize = central.reduce((n, x) => n + x.byteLength, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, entries.length, true); end.setUint16(10, entries.length, true);
+    end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+    return new Blob([...parts, ...central, end.buffer], { type: 'application/zip' });
+  }
+
   async function packDownload(items) {
     if (!items.length) return;
     if (items.length === 1 && items[0].type === 1) return download(items[0]);
+    const title = items.length === 1 ? items[0].name : `${items[0].name} 等 ${items.length} 项`;
+    const usePicker = typeof window.showDirectoryPicker === 'function';
+    let target = null;
+    if (usePicker) {
+      // 必须在点击后立刻弹出（浏览器要求用户手势），所以先选文件夹再列目录
+      try { target = await window.showDirectoryPicker({ id: 'wopan-download', mode: 'readwrite', startIn: 'downloads' }); } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        toast(`无法打开文件夹选择：${e.message || e}`, 'error');
+        return;
+      }
+    }
+    const ctl = new AbortController();
+    let finished = false;
+    const fill = h('div', { class: 'up-bar-fill' });
+    const line1 = h('div', { class: 'dl-line', text: '正在读取文件列表…' });
+    const where = usePicker && target.name ? `「${target.name}」` : '你选的文件夹';
+    const line2 = h('div', { class: 'dl-sub muted', text: usePicker ? `保存到${where}` : '下载完成后打包成 zip 保存' });
+    const fails = h('div', { class: 'up-fails', hidden: true });
+    const cancelBtn = h('button', { text: '取消', onclick: () => m.close() });
+    const m = modal({ title: `下载：${title}`, cls: 'dl-modal', body: h('div', null, line1, h('div', { class: 'up-bar' }, fill), line2, fails), foot: [cancelBtn] });
+    m.onClose(() => { if (!finished) ctl.abort(); });
     try {
-      const name = items.length === 1 ? items[0].name : `${items[0].name} 等 ${items.length} 项`;
-      const data = await api('POST', '/api/pack', { items: items.map(refOf), name });
-      const a = h('a', { href: data.download, rel: 'noreferrer', download: `${name}.zip` });
-      document.body.append(a);
-      a.click();
-      a.remove();
-    } catch (e) { fail(e); }
+      const { files, dirs } = await collectDownload(items, (n) => { line1.textContent = `正在读取文件列表…已找到 ${n} 个文件`; });
+      if (ctl.signal.aborted) return;
+      const total = files.reduce((n, f) => n + (Number(f.item.size) || 0), 0);
+      if (!files.length) throw new Error('文件夹是空的，没有可下载的文件');
+      if (!usePicker && total > ZIP_MAX_BYTES) {
+        throw new Error(`共 ${formatSize(total)}，超过了这个浏览器能打包的 1 GB。请用电脑版 Chrome 或 Edge 下载（可直接存成文件夹，不限大小），或进入文件夹逐个下载。`);
+      }
+      let bytes = 0;
+      let done = 0;
+      let skipped = 0;
+      const failed = [];
+      const t0 = Date.now();
+      const show = () => {
+        const secs = (Date.now() - t0) / 1000;
+        const rate = secs > 1 ? bytes / secs : 0;
+        fill.style.width = `${total ? Math.min(100, (bytes / total) * 100) : 0}%`;
+        line1.textContent = `${done}/${files.length} 个文件 · ${formatSize(bytes)} / ${formatSize(total)}${rate ? ` · ${formatRate(rate)}` : ''}`;
+      };
+      const ticker = setInterval(show, 500);
+      const dirHandles = new Map();
+      const dirOf = async (path) => {
+        const parts = path.split('/').filter(Boolean);
+        let cur = target;
+        let key = '';
+        for (const p of parts) {
+          key += `${p}/`;
+          if (!dirHandles.has(key)) dirHandles.set(key, cur.getDirectoryHandle(p, { create: true }));
+          cur = await dirHandles.get(key);
+        }
+        return cur;
+      };
+      const zipEntries = [];
+      if (usePicker) for (const d of dirs) await dirOf(d);
+      else for (const d of dirs) zipEntries.push({ path: d, dir: true, size: 0 });
+      let next = 0;
+      const one = async (f) => {
+        const size = Number(f.item.size) || 0;
+        const slash = f.path.lastIndexOf('/');
+        const base = f.path.slice(slash + 1);
+        if (usePicker) {
+          const dir = await dirOf(f.path.slice(0, slash + 1));
+          try {
+            const old = await (await dir.getFileHandle(base)).getFile();
+            if (old.size === size) { bytes += size; skipped++; return; } // 已下过（断点续下）
+          } catch (_) { /* 不存在 */ }
+          const res = await fetchFile(f.item, ctl.signal);
+          const out = await (await dir.getFileHandle(base, { create: true })).createWritable();
+          let got = 0;
+          try {
+            const reader = res.body.getReader();
+            for (;;) {
+              const { done: end, value } = await reader.read();
+              if (end) break;
+              await out.write(value);
+              got += value.length;
+              bytes += value.length;
+            }
+            await out.close();
+          } catch (e) {
+            bytes -= got;
+            await out.abort().catch(() => {});
+            throw e;
+          }
+        } else {
+          const res = await fetchFile(f.item, ctl.signal);
+          const reader = res.body.getReader();
+          const chunks = [];
+          let crc = 0;
+          let got = 0;
+          try {
+            for (;;) {
+              const { done: end, value } = await reader.read();
+              if (end) break;
+              crc = crc32(crc, value);
+              chunks.push(value);
+              got += value.length;
+              bytes += value.length;
+            }
+          } catch (e) { bytes -= got; throw e; }
+          zipEntries.push({ path: f.path, crc, size: got, blob: new Blob(chunks) });
+        }
+      };
+      const worker = async () => {
+        while (next < files.length && !ctl.signal.aborted) {
+          const f = files[next++];
+          try { await one(f); done++; } catch (e) {
+            if (ctl.signal.aborted) return;
+            failed.push(`${f.path}：${e.message || e}`);
+          }
+        }
+      };
+      try {
+        await Promise.all(Array.from({ length: Math.min(3, files.length) }, worker));
+      } finally {
+        clearInterval(ticker);
+      }
+      if (ctl.signal.aborted) return;
+      show();
+      if (!usePicker && done) {
+        line2.textContent = '正在打包…';
+        const blob = buildZip(zipEntries);
+        const url = URL.createObjectURL(blob);
+        const a = h('a', { href: url, download: `${safeName(title)}.zip` });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60e3);
+      }
+      finished = true;
+      fill.style.width = '100%';
+      const took = formatDuration((Date.now() - t0) / 1000);
+      line2.textContent = failed.length
+        ? `完成 ${done} 个，${failed.length} 个失败（可再点一次下载${usePicker ? '，已下好的会自动跳过' : ''}）`
+        : `全部完成 · 用时 ${took}${skipped ? ` · ${skipped} 个已存在，已跳过` : ''}${usePicker ? ` · 已保存到${where}` : ''}`;
+      if (failed.length) {
+        fails.hidden = false;
+        fails.replaceChildren(...failed.slice(0, 20).map((t) => h('div', { text: t })), failed.length > 20 ? h('div', { text: `…还有 ${failed.length - 20} 个` }) : null);
+      }
+      cancelBtn.textContent = '完成';
+      cancelBtn.className = 'primary';
+    } catch (e) {
+      if (ctl.signal.aborted) return;
+      finished = true;
+      line1.textContent = '下载失败';
+      line2.textContent = e.message || String(e);
+      fill.style.width = '0%';
+      cancelBtn.textContent = '关闭';
+    }
   }
 
   // ------------------------------------------------------------------ preview
@@ -1137,7 +1368,7 @@
   // ------------------------------------------------------------------ uploads
   // connRate：实测的「Worker → 云盘」单连接上传速度（字节/秒），初始保守按 0.2 MB/s，之后用本机保存的实测值。
   const savedRate = Number((() => { try { return localStorage.getItem('wopan.connRate'); } catch (_) { return 0; } })());
-  const uploads = { queue: [], active: 0, max: 3, reloadTimer: null, running: new Set(), activeTasks: new Set(), connRate: savedRate > 16 * 1024 && savedRate < 64 * 1024 * 1024 ? savedRate : 0.2 * 1024 * 1024 };
+  const uploads = { singles: new Set(), groups: new Set(), queue: [], active: 0, max: 3, reloadTimer: null, running: new Set(), activeTasks: new Set(), connRate: savedRate > 16 * 1024 && savedRate < 64 * 1024 * 1024 ? savedRate : 0.2 * 1024 * 1024 };
   // 单个文件同时上传的分片数，以及所有文件合计同时在传的分片上限。
   // 实测：每个分片单连接约 0.3 MB/s，9 路并发时单片耗时不变，云盘也接受乱序分片。
   // Worker 并发：有中转时 8 片；中转不可用（未配置、暂停、流量用完）时全走 Worker，提高到 12 片。
@@ -1159,7 +1390,18 @@
     samples: 0,
     rate: savedRelayRate > 64 * 1024 && savedRelayRate < 512 * 1024 * 1024 ? savedRelayRate : 1.5 * 1024 * 1024,
   };
-  const relayUp = (url) => !!url && Date.now() >= relay.downUntil;
+  const RELAY_OFF_KEY = 'wopan.relayOff';
+  relay.off = (() => { try { return localStorage.getItem(RELAY_OFF_KEY) === '1'; } catch (_) { return false; } })();
+  const relayUp = (url) => !!url && !relay.off && Date.now() >= relay.downUntil;
+  // 用户手动开关高速通道（只对本浏览器生效）。关掉时正在传的中转分片传完为止，之后的分片全走标准通道。
+  function setRelayOff(off) {
+    relay.off = off;
+    try { if (off) localStorage.setItem(RELAY_OFF_KEY, '1'); else localStorage.removeItem(RELAY_OFF_KEY); } catch (_) { /* ignore */ }
+    $('relayToggle').checked = !off;
+    renderTraffic();
+    if (!off) relayWake();
+    toast(off ? '已关闭高速通道，上传全部走标准通道' : '已开启高速通道');
+  }
   const saveRelayDown = () => {
     try { localStorage.setItem(RELAY_DOWN_KEY, JSON.stringify({ until: relay.downUntil, level: relay.level, reason: relay.reason })); } catch (_) { /* ignore */ }
   };
@@ -1389,6 +1631,40 @@
     };
   }
 
+  // ---- 暂停 / 继续：正在传的立即中止（已完成的分片保留，继续时从断点接着传），排队的移出队列。
+  function pauseTask(task) {
+    if (task.done || task.cancelled || task.paused) return false;
+    task.paused = true;
+    uploads.queue = uploads.queue.filter((t) => t !== task);
+    for (const x of task.xhrs) x.abort();
+    task.live = null;
+    return true;
+  }
+  function resumeTask(task, front = false) {
+    if (!task.paused) return false;
+    Object.assign(task, { paused: false, failed: false, xhrs: new Set() });
+    if (front) uploads.queue.unshift(task); else uploads.queue.push(task);
+    return true;
+  }
+  const setBtnIcon = (btn, name, label) => { btn.replaceChildren(icon(name)); btn.title = label; btn.setAttribute('aria-label', label); };
+  function pausedText(task) {
+    const rec = task.fp ? resumeStore.get(task.fp) : null;
+    return `已暂停${rec && rec.done.length ? `，已完成 ${rec.done.length}/${rec.totalPart} 片` : ''}，继续后从断点接着传`;
+  }
+  function toggleSingle(task) {
+    if (task.paused) {
+      resumeTask(task, true);
+      setTask(task, '等待中', 'waiting');
+      setBtnIcon(task.pauseBtn, 'pause', '暂停');
+      pumpUploads();
+    } else if (pauseTask(task)) {
+      setTask(task, pausedText(task), 'paused');
+      task.pct.textContent = '';
+      setBtnIcon(task.pauseBtn, 'play', '继续');
+      updateSummary();
+    }
+  }
+
   function enqueueUploads(fileList, opts = {}) {
     if (!can('write')) return toast('没有上传权限', 'error');
     const files = Array.from(fileList || []).filter((f) => f && f.size >= 0);
@@ -1399,14 +1675,18 @@
       buildTaskUi(task);
       const cancel = iconBtn('x', '取消', () => {
         task.cancelled = true;
+        task.paused = false;
+        uploads.queue = uploads.queue.filter((t) => t !== task);
         for (const x of task.xhrs) x.abort();
         if (task.fp) resumeStore.del(task.fp); // 主动取消 = 放弃已上传的进度
         if (!task.done) { setTask(task, '已取消', 'error'); task.el.classList.add('cancelled'); task.pct.textContent = ''; }
         task.actions.replaceChildren(dismissBtn(task.el));
         updateSummary();
       }, 'small');
-      task.actions.append(cancel);
+      task.pauseBtn = iconBtn('pause', '暂停', () => toggleSingle(task), 'small');
+      task.actions.append(task.pauseBtn, cancel);
       $('uploadList').prepend(task.el);
+      uploads.singles.add(task);
       uploads.queue.push(task);
     }
     openPanel();
@@ -1498,7 +1778,9 @@
       name, target, files, totalBytes, tasks: [], dirs: new Map(), dirPaths, dirTotal: dirPaths.size, dirDone: 0,
       doneFiles: 0, doneBytes: 0, startBytes: 0, failed: new Set(), cancelled: false, finished: false, started: Date.now(),
       skipped: { empty: skippedEmpty, junk: skippedJunk }, hist: [],
+      order: FOLDER_ORDERS.some((o) => o[0] === savedOrder()) ? savedOrder() : 'default', paused: false,
     };
+    uploads.groups.add(g);
     // 卡片
     g.pct = h('span', { class: 'up-pct' });
     g.sub = h('div', { class: 'up-sub', text: `${files.length} 个文件 · ${formatSize(totalBytes)} → ${target.name}` });
@@ -1508,15 +1790,19 @@
     g.flow = makeFlow();
     g.legend = h('div', { class: 'up-legend' });
     g.failBox = h('div', { class: 'up-fails', hidden: true });
+    g.orderBox = h('div', { class: 'order-seg', role: 'group', 'aria-label': '上传顺序' });
     g.el = h('div', { class: 'up-item group waiting' },
       h('div', { class: 'up-top' },
         h('img', { src: '/icons/folder.svg', alt: '' }),
         h('div', { class: 'up-info' }, h('div', { class: 'up-name', text: name, title: name }), g.sub),
         g.pct, g.actions),
+      files.length > 1 ? h('div', { class: 'order-row' }, h('span', { class: 'muted', text: '上传顺序' }), g.orderBox) : null,
       g.flow.el, g.legend,
       h('div', { class: 'up-bar' }, g.bar),
       g.status, g.failBox);
-    g.actions.append(iconBtn('x', '全部取消', () => cancelGroup(g), 'small'));
+    renderOrder(g);
+    g.pauseBtn = iconBtn('pause', '暂停', () => (g.paused ? resumeGroup(g) : pauseGroup(g)), 'small');
+    g.actions.append(g.pauseBtn, iconBtn('x', '全部取消', () => cancelGroup(g), 'small'));
     $('uploadList').prepend(g.el);
     openPanel();
     g.ticker = setInterval(() => renderGroup(g), 1000);
@@ -1553,12 +1839,12 @@
       if (d === 1 && view === 'files' && currentDir() && currentDir().id === g.target.id) load(state.page); // 顶层文件夹出现在列表里
     }
     if (!g.files.length) return finishGroup(g);
-    for (const f of g.files) {
-      const task = { file: f.file, dir: g.dirs.get(f.dirPath), group: g, fp: null, xhrs: new Set(), cancelled: false, failed: false, done: false, live: null };
+    g.files.forEach((f, idx) => {
+      const task = { file: f.file, dir: g.dirs.get(f.dirPath), group: g, idx, fp: null, xhrs: new Set(), cancelled: false, failed: false, done: false, live: null, paused: g.paused };
       buildMemberUi(task);
       g.tasks.push(task);
-      uploads.queue.push(task);
-    }
+    });
+    if (!g.paused) uploads.queue.push(...sortMembers(g, g.tasks));
     renderGroup(g);
     pumpUploads();
   }
@@ -1583,6 +1869,19 @@
 
   function renderGroup(g) {
     if (g.finished) return;
+    if (g.paused) {
+      const doneBytes = g.doneBytes + g.tasks.filter((t) => !t.done && t.fp).reduce((a, t) => {
+        const rec = resumeStore.get(t.fp);
+        return a + (rec ? Math.min(t.file.size, rec.done.length * rec.partSize) : 0);
+      }, 0);
+      g.flow.stop();
+      g.sub.textContent = `${g.doneFiles}/${g.files.length} 个文件 · ${formatSize(doneBytes)} / ${formatSize(g.totalBytes)}`;
+      g.pct.textContent = '';
+      g.legend.replaceChildren();
+      g.status.textContent = '已暂停，继续后从断点接着传';
+      renderFails(g);
+      return;
+    }
     if (g.dirDone < g.dirTotal && !g.tasks.length) {
       g.status.textContent = `正在创建文件夹 ${g.dirDone}/${g.dirTotal}…`;
       return;
@@ -1643,12 +1942,14 @@
       renderFails(g);
     } else if (g.cancelled) {
       g.el.className = 'up-item group error cancelled';
+      if (g.orderBox.parentNode) g.orderBox.parentNode.remove();
       g.status.textContent = `已取消（已完成 ${g.doneFiles}/${g.files.length} 个文件）`;
     } else {
       g.el.className = 'up-item group done';
       g.bar.style.width = '100%';
       g.sub.textContent = `${g.files.length} 个文件 · ${formatSize(g.totalBytes)} → ${g.target.name}`;
       const sent = g.totalBytes - g.startBytes;
+      if (g.orderBox.parentNode) g.orderBox.parentNode.remove();
       g.status.textContent = `已完成 · 用时 ${formatDuration(took)}${sent ? ` · 平均 ${formatRate(sent / Math.max(1, took))}` : ''}${skipped ? ` · ${skipped}` : ''}`;
       g.failBox.hidden = true;
     }
@@ -1665,7 +1966,9 @@
     g.doneBytes = g.tasks.filter((t) => t.done).reduce((a, t) => a + t.file.size, 0);
     g.startBytes = g.doneBytes;
     g.el.className = 'up-item group uploading';
-    g.actions.replaceChildren(iconBtn('x', '全部取消', () => cancelGroup(g), 'small'));
+    g.paused = false;
+    setBtnIcon(g.pauseBtn, 'pause', '暂停');
+    g.actions.replaceChildren(g.pauseBtn, iconBtn('x', '全部取消', () => cancelGroup(g), 'small'));
     clearInterval(g.ticker);
     g.ticker = setInterval(() => renderGroup(g), 1000);
     for (const t of again) {
@@ -1676,8 +1979,60 @@
     pumpUploads();
   }
 
+  // ---- 文件夹：暂停 / 继续 / 上传顺序
+  const FOLDER_ORDERS = [['default', '默认'], ['small', '小的优先'], ['large', '大的优先']];
+  const savedOrder = () => { try { return localStorage.getItem('wopan.folderOrder') || 'default'; } catch (_) { return 'default'; } };
+  function sortMembers(g, tasks) {
+    const list = [...tasks];
+    if (g.order === 'small') list.sort((a, b) => a.file.size - b.file.size || a.idx - b.idx);
+    else if (g.order === 'large') list.sort((a, b) => b.file.size - a.file.size || a.idx - b.idx);
+    else list.sort((a, b) => a.idx - b.idx);
+    return list;
+  }
+  function renderOrder(g) {
+    g.orderBox.replaceChildren(...FOLDER_ORDERS.map(([key, label]) => h('button', {
+      type: 'button', class: `seg${g.order === key ? ' on' : ''}`, text: label, 'aria-pressed': String(g.order === key),
+      onclick: () => setGroupOrder(g, key),
+    })));
+  }
+  // 换顺序：只重排还没开始的文件（正在传的不打断），在队列里原来的位置插回去，不影响其他任务。
+  function setGroupOrder(g, key) {
+    if (g.order === key) return;
+    g.order = key;
+    try { localStorage.setItem('wopan.folderOrder', key); } catch (_) { /* ignore */ }
+    renderOrder(g);
+    const at = uploads.queue.findIndex((t) => t.group === g);
+    if (at < 0) return;
+    const mine = uploads.queue.filter((t) => t.group === g);
+    const rest = uploads.queue.filter((t) => t.group !== g);
+    rest.splice(at, 0, ...sortMembers(g, mine));
+    uploads.queue = rest;
+    renderGroup(g);
+    pumpUploads();
+  }
+  function pauseGroup(g) {
+    if (g.finished || g.paused) return;
+    g.paused = true;
+    for (const t of g.tasks) if (!t.done && !g.failed.has(t)) pauseTask(t);
+    g.el.className = 'up-item group paused';
+    setBtnIcon(g.pauseBtn, 'play', '继续');
+    renderGroup(g);
+    updateSummary();
+  }
+  function resumeGroup(g) {
+    if (!g.paused) return;
+    g.paused = false;
+    const again = sortMembers(g, g.tasks.filter((t) => t.paused));
+    for (const t of again) resumeTask(t);
+    g.el.className = 'up-item group uploading';
+    setBtnIcon(g.pauseBtn, 'pause', '暂停');
+    renderGroup(g);
+    pumpUploads();
+  }
+
   function cancelGroup(g) {
     g.cancelled = true;
+    g.paused = false;
     for (const t of g.tasks) {
       if (t.done) continue;
       t.cancelled = true;
@@ -1704,6 +2059,7 @@
       groupTaskSettled(task);
       return;
     }
+    if (task.pauseBtn) task.pauseBtn.remove();
     const rec = task.fp ? resumeStore.get(task.fp) : null;
     const progress = rec ? `，已完成 ${rec.done.length}/${rec.totalPart} 片` : '';
     setTask(task, `已中断：${(err && err.message) || '上传失败'}${progress}`, 'error');
@@ -1725,6 +2081,7 @@
     document.querySelectorAll('.up-item.pending').forEach((el) => el.remove());
     const active = new Set();
     for (const t of uploads.queue) if (t.fp) active.add(t.fp);
+    for (const t of uploads.singles) if (t.fp && t.paused) active.add(t.fp);
     // 文件夹里的文件不逐个列出：重新拖入同一个文件夹会自动复用目录并从断点继续
     const pending = resumeStore.forUser(state.user.id).filter(([fp, r]) => !r.group && !active.has(fp) && !uploads.running.has(fp));
     if (!pending.length) return updateSummary();
@@ -1787,12 +2144,16 @@
     }
     const pct = size ? bytes / size : 0;
     const errors = $('uploadList').querySelectorAll('.up-item.error:not(.cancelled), .up-item.pending').length;
+    const paused = pausedFiles();
     const finished = $('uploadList').querySelectorAll('.up-item.done').length;
     let title = '传输列表';
     let sub = items ? `共 ${items} 项` : '暂无上传任务';
     if (n) {
       title = `正在上传 ${n} 个文件`;
-      sub = rate > 0 ? `${formatRate(rate)} · 剩余 ${formatDuration((size - bytes) / rate)}` : '准备中…';
+      sub = (rate > 0 ? `${formatRate(rate)} · 剩余 ${formatDuration((size - bytes) / rate)}` : '准备中…') + (paused ? ` · ${paused} 个已暂停` : '');
+    } else if (paused) {
+      title = `已暂停 ${paused} 个文件`;
+      sub = '点右上角 ▶ 全部继续';
     } else if (errors) {
       title = `${errors} 项未完成`;
     } else if (finished) {
@@ -1810,7 +2171,31 @@
     $('uploadClear').hidden = !$('uploadList').querySelector('.up-item.done, .up-item.cancelled');
     // 全部成功后 6 秒自动收起（有失败或未完成的保持展开）
     clearTimeout(uploads.closeTimer);
-    if (!n && finished && !errors && panelOpen) uploads.closeTimer = setTimeout(() => { if (!uploads.active && !uploads.queue.length) closePanel(); }, 6000);
+    const pa = $('uploadPauseAll');
+    pa.hidden = !n && !paused;
+    if (n) setBtnIcon(pa, 'pause', '全部暂停'); else if (paused) setBtnIcon(pa, 'play', '全部继续');
+    if (!n && finished && !errors && !paused && panelOpen) uploads.closeTimer = setTimeout(() => { if (!uploads.active && !uploads.queue.length) closePanel(); }, 6000);
+  }
+
+  // 已暂停的文件数（单个文件 + 文件夹里的）
+  function pausedFiles() {
+    let n = 0;
+    for (const t of uploads.singles) {
+      if (t.done || t.cancelled) uploads.singles.delete(t);
+      else if (t.paused) n++;
+    }
+    for (const g of uploads.groups) {
+      if (g.finished) { uploads.groups.delete(g); continue; }
+      if (g.paused) n += g.tasks.length ? g.tasks.filter((t) => t.paused).length : g.files.length;
+    }
+    return n;
+  }
+  // 全部暂停 / 全部继续：有在传或排队的就全部暂停，否则全部继续
+  function togglePauseAll() {
+    const busy = uploads.activeTasks.size > 0 || uploads.queue.some((t) => !t.cancelled && !t.paused);
+    for (const g of uploads.groups) if (!g.finished) (busy ? pauseGroup : resumeGroup)(g);
+    for (const t of uploads.singles) if (!t.done && !t.cancelled && !!t.paused === !busy) toggleSingle(t);
+    updateSummary();
   }
 
   function pumpUploads() {
@@ -1819,11 +2204,11 @@
     const limitFor = (t) => (!t ? uploads.max : t.file.size <= 1024 * 1024 ? 8 : t.file.size <= 8 * 1024 * 1024 ? 6 : uploads.max);
     while (uploads.queue.length && uploads.active < limitFor(uploads.queue[0])) {
       const task = uploads.queue.shift();
-      if (task.cancelled) continue;
+      if (task.cancelled || task.paused) continue;
       uploads.active++;
       uploads.activeTasks.add(task);
       runUpload(task)
-        .catch((e) => { if (!task.cancelled) interruptTask(task, e); })
+        .catch((e) => { if (!task.cancelled && !task.paused) interruptTask(task, e); })
         .finally(() => {
           uploads.active--;
           uploads.activeTasks.delete(task);
@@ -1872,6 +2257,7 @@
     if (file.size === 0) throw new Error('不支持上传 0 字节文件');
     setTask(task, '准备中');
     task.fp = task.fp || await fileFingerprint(file, dir.id);
+    if (task.paused || task.cancelled) return;
     uploads.running.add(task.fp);
     // 直接重新拖入同一文件也算续传：移除对应的「未完成」条目
     document.querySelectorAll('.up-item.pending').forEach((el) => { if (el.dataset.fp === task.fp) el.remove(); });
@@ -1881,6 +2267,7 @@
       rec = { uid: state.user.id, session: created.session, partSize: created.partSize, totalPart: created.totalPart, relay: created.relay || null, done: [], name: file.name, size: file.size, dirId: dir.id, dirName: dir.name, created: Date.now(), ...(task.group ? { group: task.group.name } : {}) };
       resumeStore.put(task.fp, rec);
     }
+    if (task.paused || task.cancelled) return; // 暂停：会话已建好，继续时直接用
     const init = rec;
     const total = init.totalPart;
     const doneSet = new Set(rec.done);
@@ -1930,7 +2317,7 @@
     // 实时速度：最近约 4 秒内的增量（刚开始时用平均速度），用于显示速度、剩余时间和通道动画。
     const hist = [];
     const showProgress = () => {
-      if (task.cancelled || task.failed || task.done) return;
+      if (task.cancelled || task.failed || task.done || task.paused) return;
       const est = estimate();
       const now = Date.now();
       const pct = Math.min(99, (est.total / file.size) * 100); // 收到全部回执前不显示 100%
@@ -1964,7 +2351,7 @@
     setTask(task, '', 'uploading');
     showProgress();
     const ticker = setInterval(showProgress, 1000);
-    const stopped = () => task.cancelled || task.failed;
+    const stopped = () => task.cancelled || task.failed || task.paused;
     const calibrate = (c) => {
       // 只用接近整片大小的分片校准（末尾小分片耗时主要是固定开销）。
       if (c.size < init.partSize / 2) return;
@@ -2195,8 +2582,9 @@
           }
         }
       }
-      if (task.cancelled) return;
+      if (task.cancelled || task.paused) return;
     } catch (e) {
+      if (task.paused) return; // 暂停时中止的请求不算失败，已完成的分片留着续传
       task.failed = true;
       for (const x of task.xhrs) x.abort();
       // 续用的会话已失效（过期、密钥轮换、权限变化）：丢弃记录，从头重传一次。
@@ -2237,6 +2625,7 @@
   $('homeMkdirBtn').onclick = () => mkdirIn(state.root);
   for (const id of ['transferBtn', 'qTransfer', 'tabTransfer']) $(id).onclick = togglePanel;
   $('uploadClose').onclick = closePanel;
+  $('uploadPauseAll').onclick = togglePauseAll;
   $('xferPill').onclick = openPanel;
   $('uploadClear').onclick = () => {
     $('uploadList').querySelectorAll('.up-item.done, .up-item.cancelled').forEach((el) => el.remove());
