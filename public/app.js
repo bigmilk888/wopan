@@ -1031,14 +1031,31 @@
       sentAt[i] = Date.now();
       loaded[i] = 0;
       viaRelay[i] = true;
+      // 看门狗：20 秒后浏览器→中转的发送速度仍低于 Worker（例如浏览器走了很慢的代理），
+      // 就放弃这一片、暂停中转 5 分钟，全部交给 Worker。
+      let slow = false;
+      const sending = sendPart(task, init.session, i, blob, (n) => { loaded[i] = n; }, relayUrl);
+      const xhr = [...task.xhrs].pop();
+      const watchdog = setInterval(() => {
+        const secs = (Date.now() - sentAt[i]) / 1000;
+        if (secs >= 20 && loaded[i] < blob.size && loaded[i] / secs < Math.max(uploads.connRate, 128 * 1024)) {
+          slow = true;
+          xhr && xhr.abort();
+        }
+      }, 2000);
       try {
-        await sendPart(task, init.session, i, blob, (n) => { loaded[i] = n; }, relayUrl);
+        await sending.finally(() => clearInterval(watchdog));
         relay.fails = 0;
         finishPart(i, blob.size, Math.max(0.5, (Date.now() - sentAt[i]) / 1000), true);
         return true;
       } catch (e) {
         sentAt[i] = 0;
         loaded[i] = 0;
+        if (slow && !stopped()) {
+          queue.unshift(i);
+          relay.downUntil = Date.now() + 5 * 60000;
+          return false;
+        }
         if (stopped() || e.code === 'aborted') throw e;
         if (e.status && e.status < 500 && e.status !== 429) throw e;
         queue.unshift(i);
