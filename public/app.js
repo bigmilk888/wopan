@@ -1147,7 +1147,7 @@
   // 上传中转（可选）：服务器到云盘快得多。每个浏览器最多同时 RELAY_SLOTS 个分片走中转。
   // relay.rate 为实测的中转单连接速度（字节/秒）。暂停状态记在本机，刷新页面后仍然有效。
   const RELAY_SLOTS = 6;
-  const RELAY_DOWN_KEY = 'wopan.relayDown';
+  const RELAY_DOWN_KEY = 'wopan.relayDown.v2'; // v2：旧规则（按单连接速度判「太慢/限速」）留下的暂停全部作废
   const savedRelayRate = Number((() => { try { return localStorage.getItem('wopan.relayRate'); } catch (_) { return 0; } })());
   const savedRelayDown = (() => { try { return JSON.parse(localStorage.getItem(RELAY_DOWN_KEY) || 'null') || {}; } catch (_) { return {}; } })();
   const relay = {
@@ -1189,13 +1189,8 @@
   const relayWake = () => { for (const f of [...relayWaiters]) f(); };
   // 所有文件正在走中转的分片：判断「中转线路慢」要看合计速度，而不是单个连接——
   // 多个文件同时传时，本机上行带宽被很多连接分摊，单个连接慢不代表中转有问题。
-  const relayLive = new Set();
-  const relayAggRate = () => {
-    const now = Date.now();
-    let n = 0;
-    for (const c of relayLive) { const secs = (now - c.sentAt) / 1000; if (secs >= 2) n += c.loaded / secs; }
-    return n;
-  };
+  const liveCopies = new Set(); // 所有文件正在传的分片（两个通道）
+  const copyRate = (c, now = Date.now()) => c.loaded / Math.max(1, (now - c.sentAt) / 1000);
   // 所有正在上传的文件里还没开始传的分片：用来估算「排队等中转」要多久
   const pendingParts = new Set();
   const relayBacklogBytes = () => {
@@ -1978,12 +1973,8 @@
         relay.rate = relay.rate * 0.5 + (c.size / secs) * 0.5;
         relay.samples++;
         try { localStorage.setItem('wopan.relayRate', String(Math.round(relay.rate))); } catch (_) { /* ignore */ }
-        // 中转被限速（如流量用完后服务商限速）：中转合计能力比 Worker 单独全开还慢，才暂停 10 分钟全走 Worker。
-        // 比较合计而不是单连接：多文件并发时单连接被本机上行带宽摊薄，不代表中转被限速。
-        if (relay.samples >= 2 && relay.rate * RELAY_SLOTS < uploads.connRate * WORKER_SLOTS_ALONE) {
-          pauseRelay(10 * 60e3, '高速通道限速');
-          relay.rate = Math.max(relay.rate, uploads.connRate * 2); // 恢复后重新试用
-        }
+        // 不再因为「中转单连接比 Worker 慢」就暂停中转：那常常只是本机上行带宽被分摊。
+        // 中转真的变慢（如服务商限速）时 relay.rate 随之下降，Worker 会按排队时间自动多分担。
       } else {
         uploads.connRate = uploads.connCalibrated ? uploads.connRate * 0.5 + (c.size / secs) * 0.5 : c.size / secs;
         uploads.connCalibrated = true;
@@ -2013,6 +2004,8 @@
       copies[i].push(copy);
       const sending = sendPart(task, init.session, i, blob, (n) => { copy.loaded = n; }, ch === 'relay' ? relayUrl : null);
       copy.xhr = [...task.xhrs].pop();
+      liveCopies.add(copy);
+      sending.then(() => liveCopies.delete(copy), () => liveCopies.delete(copy));
       return { copy, sending };
     };
     const dropCopy = (i, copy) => { copies[i] = copies[i].filter((c) => c !== copy); };
@@ -2087,15 +2080,23 @@
       relay.active++;
       let slow = false;
       const { copy, sending } = startCopy(i, 'relay');
-      relayLive.add(copy);
-      // 看门狗：20 秒后到中转的线路仍明显比 Worker 慢（例如走了很慢的代理），放弃这一份。
-      // 这一份比 Worker 单连接慢、且中转合计速度也不到 Worker 全开的一半，才算线路慢；
-      // 只是本机上行被多个连接分摊（合计速度正常）时不放弃。这一份几乎不动则直接放弃。
+      // 看门狗：只在两种情况放弃这一份并暂停中转——
+      //  1. 卡住：20 秒了几乎没发出数据（< 32 KB/s），说明到中转的线路不通或极差；
+      //  2. 有对照：同时有 Worker 分片在传，且中转明显比它们慢（单份不到一半、合计也更慢），说明是到中转这条路的问题。
+      // 只是本机上行带宽不够（大家都慢）不算：这时暂停中转改走 Worker 只会更慢。
+      let stalled = false;
       const watchdog = setInterval(() => {
-        const secs = (Date.now() - copy.sentAt) / 1000;
+        const now = Date.now();
+        const secs = (now - copy.sentAt) / 1000;
         if (secs < 20 || copy.loaded >= copy.size) return;
-        const mine = copy.loaded / secs;
-        if (mine < 32 * 1024 || (mine < Math.max(uploads.connRate, 128 * 1024) && relayAggRate() < (uploads.connRate * WORKER_SLOTS_WITH_RELAY) / 2)) {
+        const mine = copyRate(copy, now);
+        const live = [...liveCopies].filter((c) => now - c.sentAt >= 5000);
+        const workers = live.filter((c) => c.ch === 'worker').map((c) => copyRate(c, now)).sort((x, y) => x - y);
+        const relayTotal = live.filter((c) => c.ch === 'relay').reduce((n, c) => n + copyRate(c, now), 0);
+        const workerTotal = workers.reduce((n, r) => n + r, 0);
+        stalled = mine < 32 * 1024;
+        const worse = workers.length >= 2 && mine < workers[workers.length >> 1] * 0.5 && relayTotal < workerTotal;
+        if (stalled || worse) {
           slow = true;
           if (copy.xhr) copy.xhr.abort();
         }
@@ -2110,7 +2111,7 @@
         if (doneSet.has(i)) return;            // 别的份先完成，这份被取消
         if (slow && !stopped()) {
           requeue(i);
-          pauseRelay(5 * 60e3, '到高速通道的网络太慢');
+          pauseRelay(stalled ? 2 * 60e3 : 5 * 60e3, stalled ? '到高速通道的网络卡住了' : '到高速通道的网络比标准通道慢');
           return;
         }
         if (stopped() || e.code === 'aborted') throw e;
@@ -2130,7 +2131,6 @@
         }
         await sleep(1000);
       } finally {
-        relayLive.delete(copy);
         relay.active--;
         relayWake();
       }
