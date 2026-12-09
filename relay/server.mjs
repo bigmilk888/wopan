@@ -153,6 +153,11 @@ export class Usage {
     if (d.getUTCDate() < this.resetDay) { m -= 1; if (m < 0) { m = 11; y -= 1; } }
     return `${y}-${String(m + 1).padStart(2, "0")}`;
   }
+  /** Start (UTC midnight) of the next billing period. */
+  nextReset(d = new Date()) {
+    const [y, m] = this.periodOf(d).split("-").map(Number);
+    return new Date(Date.UTC(y, m, this.resetDay));
+  }
   roll() {
     const p = this.periodOf(new Date());
     if (p !== this.period) { this.period = p; this.bytes = 0; this.dirty = true; }
@@ -171,7 +176,11 @@ export class Usage {
   }
   toJSON() {
     this.roll();
-    return { period: this.period, usedBytes: this.bytes, usedGB: +(this.bytes / 1e9).toFixed(2), quotaGB: this.limit ? this.limit / 1e9 : 0, exceeded: this.exceeded() };
+    return {
+      period: this.period, usedBytes: this.bytes, usedGB: +(this.bytes / 1e9).toFixed(2),
+      quotaBytes: this.limit, quotaGB: this.limit ? this.limit / 1e9 : 0, resetDay: this.resetDay,
+      resetsAt: this.nextReset().toISOString(), exceeded: this.exceeded(),
+    };
   }
 }
 

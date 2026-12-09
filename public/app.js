@@ -1,6 +1,6 @@
 'use strict';
 /*
- * 盼云前端。安全约定：
+ * 猪云前端。安全约定：
  *  - 所有用户/文件数据只通过 textContent / 属性写入 DOM，绝不使用 innerHTML。
  *  - 会话放在 HttpOnly Cookie 中，前端拿不到；写操作统一带 X-Wopan-Request 头（CSRF 防护）。
  *  - 每个文件/文件夹都带服务端签发的 cap（访问凭证），操作时原样回传。
@@ -30,6 +30,98 @@
     return el;
   }
 
+  // ------------------------------------------------------------------ SVG / icons
+  // 图标用 createElementNS 生成（同样不使用 innerHTML）。以 F: 开头的是填充图标，其余是描边图标。
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function svg(tag, attrs, ...children) {
+    const el = document.createElementNS(SVG_NS, tag);
+    if (attrs) for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null && v !== false) el.setAttribute(k, String(v));
+    for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    return el;
+  }
+  const ICONS = {
+    home: 'M3.5 10.2 12 3.5l8.5 6.7V19a1.5 1.5 0 0 1-1.5 1.5h-4.5v-6h-5v6H5A1.5 1.5 0 0 1 3.5 19z',
+    folder: 'M3 7.5A2.5 2.5 0 0 1 5.5 5h3.8l2.2 2.2h7A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z',
+    folderPlus: 'M3 7.5A2.5 2.5 0 0 1 5.5 5h3.8l2.2 2.2h7A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5zM12 10.5v6M9 13.5h6',
+    link: 'M10 13.5a4 4 0 0 0 5.7.3l3-3a4 4 0 0 0-5.7-5.6l-1.2 1.2M14 10.5a4 4 0 0 0-5.7-.3l-3 3a4 4 0 0 0 5.7 5.6l1.2-1.2',
+    shield: 'M12 3.2 19.5 6v5.6c0 4.4-3.1 8.1-7.5 9.2-4.4-1.1-7.5-4.8-7.5-9.2V6zM9 12l2.2 2.2L15.5 10',
+    upload: 'M12 15.5V4.5M7.5 9 12 4.5 16.5 9M4.5 15v3.5A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5V15',
+    download: 'M12 4.5v11M7.5 11l4.5 4.5 4.5-4.5M4.5 19.5h15',
+    refresh: 'M19.5 12a7.5 7.5 0 0 1-13.3 4.7M4.5 12a7.5 7.5 0 0 1 13.3-4.7M18 3.8v3.7h-3.7M6 20.2v-3.7h3.7',
+    back: 'M14.5 6 8.5 12l6 6',
+    chevronRight: 'M9.5 6l6 6-6 6',
+    chevronDown: 'M6 9.5l6 6 6-6',
+    grid: 'M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z',
+    list: 'M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01',
+    more: 'F:M5.5 10.3a1.7 1.7 0 1 1 0 3.4 1.7 1.7 0 0 1 0-3.4zm6.5 0a1.7 1.7 0 1 1 0 3.4 1.7 1.7 0 0 1 0-3.4zm6.5 0a1.7 1.7 0 1 1 0 3.4 1.7 1.7 0 0 1 0-3.4z',
+    share: 'M8.5 12.5l7-4M8.5 11.5l7 4M18 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM6 14.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM18 21a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
+    trash: 'M4.5 7h15M10 11v6M14 11v6M6.5 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4l.8-12M9.5 7V4.5h5V7',
+    x: 'M6.5 6.5l11 11M17.5 6.5l-11 11',
+    check: 'M5 12.5l4.5 4.5L19 7.5',
+    bolt: 'F:M13.6 2.5 4.8 13.6h6l-1.4 7.9 8.8-11.1h-6z',
+    cloud: 'M7 18.5a4.5 4.5 0 0 1-.7-8.95A6 6 0 0 1 17.8 8.6 5 5 0 0 1 17 18.5z',
+    lock: 'M6.5 10.5h11a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7.5a1 1 0 0 1 1-1zM8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5',
+    logout: 'M14.5 4.5h3.5a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5h-3.5M10 16.5l4.5-4.5L10 7.5M14.5 12h-10',
+    devices: 'M3.5 6a1.5 1.5 0 0 1 1.5-1.5h11A1.5 1.5 0 0 1 17.5 6v1M2.5 17.5h9M13.5 9.5h6a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1zM4.5 7.5v7',
+    transfer: 'M7.5 19.5v-15M4 8l3.5-3.5L11 8M16.5 4.5v15M13 16l3.5 3.5L20 16',
+    eye: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+    edit: 'M4.5 19.5h4l10-10-4-4-10 10zM13.5 6.5l4 4',
+    move: 'M3 7.5A2.5 2.5 0 0 1 5.5 5h3.8l2.2 2.2h7A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5zM8.5 13.5h7M12.5 10.5l3 3-3 3',
+    copy: 'M9 9h10.5v10.5H9zM15 9V4.5H4.5V15H9',
+    database: 'M4.5 6.5c0-1.7 3.4-3 7.5-3s7.5 1.3 7.5 3-3.4 3-7.5 3-7.5-1.3-7.5-3zM4.5 6.5v11c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-11M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3',
+    users: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M15.5 4.3a3.5 3.5 0 0 1 0 6.4M17.5 13.8a6.5 6.5 0 0 1 4 6.2',
+    user: 'M12 11.5a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20.5a7.5 7.5 0 0 1 15 0',
+    phone: 'M7.5 3h9a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM11 18h2',
+    globe: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9M12 3C9.5 5.6 8.2 8.6 8.2 12s1.3 6.4 3.8 9',
+    activity: 'M5.5 3.5h13a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1zM8 8.5h8M8 12h8M8 15.5h5',
+    clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7.5V12l3 2',
+    plus: 'M12 5v14M5 12h14',
+    warn: 'M12 3.8 21 19.5H3zM12 10v4.5M12 17h.01',
+    info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5.5M12 7.8h.01',
+    server: 'M4.5 4h15a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM4.5 13h15a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM7.5 7.5h.01M7.5 16.5h.01',
+    play: 'M8 5.5v13l10.5-6.5z',
+  };
+  function iconSvg(name) {
+    const def = ICONS[name] || ICONS.info;
+    const filled = def.startsWith('F:');
+    return svg('svg', {
+      viewBox: '0 0 24 24', fill: filled ? 'currentColor' : 'none', stroke: filled ? 'none' : 'currentColor',
+      'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false',
+    }, svg('path', { d: filled ? def.slice(2) : def }));
+  }
+  const icon = (name, cls) => h('span', { class: `ico${cls ? ` ${cls}` : ''}` }, iconSvg(name));
+  function hydrateIcons(root = document) {
+    root.querySelectorAll('i[data-icon]:not([data-done])').forEach((el) => { el.dataset.done = '1'; el.append(iconSvg(el.dataset.icon)); });
+  }
+  const iconBtn = (name, label, onclick, cls = '') => h('button', { class: `icon-btn ${cls}`.trim(), type: 'button', title: label, 'aria-label': label, onclick }, icon(name));
+
+  // 环形进度：返回 { el, set(0..1) }。gradient 为 true 时用蓝紫渐变描边，bolt 为 true 时中间放闪电。
+  let svgUid = 0;
+  function makeRing({ size = 40, stroke = 4, gradient = true, bolt = false, track = '#e9ecf2' } = {}) {
+    const id = `rg${++svgUid}`;
+    const r = (size - stroke) / 2;
+    const c = 2 * Math.PI * r;
+    const val = svg('circle', { cx: size / 2, cy: size / 2, r, fill: 'none', stroke: gradient ? `url(#${id})` : 'currentColor', 'stroke-width': stroke, 'stroke-linecap': 'round', 'stroke-dasharray': c.toFixed(2), 'stroke-dashoffset': c.toFixed(2), class: 'ring-val', transform: `rotate(-90 ${size / 2} ${size / 2})` });
+    const kids = [
+      svg('defs', null, svg('linearGradient', { id, x1: 0, y1: 0, x2: 1, y2: 1 }, svg('stop', { offset: 0, 'stop-color': '#2f6bff' }), svg('stop', { offset: 1, 'stop-color': '#7b5cff' }))),
+      svg('circle', { cx: size / 2, cy: size / 2, r, fill: 'none', stroke: track, 'stroke-width': stroke }),
+      val,
+    ];
+    let boltEl = null;
+    if (bolt) {
+      const s = size / 24 * 0.62;
+      const o = (size - 24 * s) / 2;
+      boltEl = svg('g', { class: 'ring-mini-bolt' }, svg('path', { d: ICONS.bolt.slice(2), fill: '#ffb21a', transform: `translate(${o} ${o}) scale(${s})` }));
+      kids.push(boltEl);
+    }
+    const el = svg('svg', { viewBox: `0 0 ${size} ${size}`, 'aria-hidden': 'true' }, kids);
+    return {
+      el,
+      set(p) { val.setAttribute('stroke-dashoffset', (c * (1 - Math.max(0, Math.min(1, p)))).toFixed(2)); },
+      active(on) { if (boltEl) boltEl.classList.toggle('ring-mini-bolt', !!on); },
+    };
+  }
+
   // ------------------------------------------------------------------ state
   const state = {
     user: null,
@@ -42,6 +134,8 @@
     selected: new Map(),
     loading: false,
     loadSeq: 0,
+    viewMode: (() => { try { return localStorage.getItem('wopan.viewMode') === 'grid' ? 'grid' : 'list'; } catch (_) { return 'list'; } })(),
+    homeFolders: null,
   };
   const can = (perm) => !!state.user && state.user.permissions.includes(perm);
   const currentDir = () => state.stack[state.stack.length - 1];
@@ -95,7 +189,7 @@
 
   // ------------------------------------------------------------------ toast / modal / menu
   function toast(message, kind = 'ok', ms = 3200) {
-    const el = h('div', { class: `toast ${kind}`, text: message });
+    const el = h('div', { class: `toast ${kind}` }, icon(kind === 'error' ? 'warn' : 'check'), h('span', { text: message }));
     $('toasts').append(el);
     setTimeout(() => el.remove(), ms);
   }
@@ -113,8 +207,8 @@
     const bodyEl = h('div', { class: 'modal-body' }, body);
     const box = h(
       'div',
-      { class: `modal ${cls}`, role: 'dialog', 'aria-modal': 'true' },
-      h('div', { class: 'modal-head' }, h('h3', { text: title }), h('button', { class: 'small ghost', text: '关闭', onclick: close })),
+      { class: `modal ${cls}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+      h('div', { class: 'modal-head' }, h('h3', { text: title }), iconBtn('x', '关闭', close, 'small')),
       bodyEl,
       foot && foot.length ? h('div', { class: 'modal-foot' }, foot) : null,
     );
@@ -122,8 +216,8 @@
     document.body.append(mask);
     const api_ = { el: box, body: bodyEl, close, onClose: (f) => onClose.push(f) };
     modalStack.push(api_);
-    const first = box.querySelector('input, select, textarea');
-    if (first) setTimeout(() => first.focus(), 0);
+    const first = box.querySelector('.modal-body input:not([type=checkbox]), .modal-body select, .modal-body textarea');
+    if (first && !window.matchMedia('(max-width: 760px)').matches) setTimeout(() => first.focus(), 0);
     return api_;
   }
 
@@ -139,19 +233,19 @@
         foot: [h('button', { text: '取消', onclick: () => m.close() }), h('button', { class: 'primary', text: '确定', onclick: submit })],
       });
       m.onClose(() => { if (!done) resolve(null); });
-      setTimeout(() => input.select(), 0);
+      setTimeout(() => { input.focus(); input.select(); }, 30);
     });
   }
 
-  function confirmBox(message, { danger = false, ok = '确定' } = {}) {
+  function confirmBox(message, { danger = false, ok = '确定', title = '请确认' } = {}) {
     return new Promise((resolve) => {
       let done = false;
       const m = modal({
-        title: '请确认',
+        title,
         body: h('div', { text: message }),
         foot: [
           h('button', { text: '取消', onclick: () => m.close() }),
-          h('button', { class: danger ? 'danger' : 'primary', text: ok, onclick: () => { done = true; m.close(); resolve(true); } }),
+          h('button', { class: danger ? 'danger solid' : 'primary', text: ok, onclick: () => { done = true; m.close(); resolve(true); } }),
         ],
       });
       m.onClose(() => { if (!done) resolve(false); });
@@ -162,24 +256,28 @@
   function closeMenu() {
     if (openMenuEl) { openMenuEl.remove(); openMenuEl = null; }
   }
+  // anchor：元素（菜单贴着它弹出）或 { x, y }（右键位置）。entries：{ label, icon, onClick, danger } / '-' / { head }。
   function openMenu(anchor, entries) {
     closeMenu();
     const menu = h('div', { class: 'menu', role: 'menu' });
     for (const e of entries) {
       if (!e) continue;
       if (e === '-') { menu.append(h('hr')); continue; }
-      menu.append(h('button', { class: e.danger ? 'danger' : '', text: e.label, onclick: () => { closeMenu(); e.onClick(); } }));
+      if (e.head) { menu.append(h('div', { class: 'menu-head' }, h('b', { text: e.head }), e.sub ? h('div', { class: 'muted', text: e.sub }) : null)); continue; }
+      menu.append(h('button', { class: e.danger ? 'danger' : '', role: 'menuitem', onclick: () => { closeMenu(); e.onClick(); } }, e.icon ? icon(e.icon) : null, h('span', { text: e.label })));
     }
     document.body.append(menu);
-    const r = anchor.getBoundingClientRect();
+    const r = anchor instanceof Element ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
     const mw = menu.offsetWidth;
     const mh = menu.offsetHeight;
-    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw))}px`;
+    const left = anchor instanceof Element ? r.right - mw : r.left;
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - mw - 8, left))}px`;
     menu.style.top = `${r.bottom + mh + 8 > window.innerHeight ? Math.max(8, r.top - mh - 4) : r.bottom + 4}px`;
     openMenuEl = menu;
   }
   document.addEventListener('mousedown', (e) => { if (openMenuEl && !openMenuEl.contains(e.target)) closeMenu(); });
   window.addEventListener('scroll', closeMenu, true);
+  window.addEventListener('resize', closeMenu);
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (openMenuEl) return closeMenu();
@@ -201,7 +299,6 @@
     const input = h('input', { value, readonly: true });
     return h('div', { class: 'copy-row' }, input, h('button', {
       class: 'small primary',
-      text: label,
       onclick: async () => {
         try {
           await navigator.clipboard.writeText(value);
@@ -211,58 +308,80 @@
           toast('请手动复制', 'error');
         }
       },
-    }));
+    }, icon('copy'), label));
   }
 
   // ------------------------------------------------------------------ formatting
   function formatSize(n) {
     if (!Number.isFinite(n) || n <= 0) return n === 0 ? '0 B' : '-';
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
     let i = 0;
-    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-    return `${n.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+    while (n >= 1000 && i < units.length - 1) { n /= 1024; i++; }
+    const num = n.toFixed(i === 0 ? 0 : n >= 100 ? 0 : n >= 10 ? 1 : 2);
+    return `${num.includes('.') ? num.replace(/\.?0+$/, '') : num} ${units[i]}`;
+  }
+  const formatRate = (bps) => `${formatSize(Math.max(0, bps))}/s`;
+  function formatDuration(secs) {
+    if (!Number.isFinite(secs) || secs < 0) return '—';
+    secs = Math.round(secs);
+    if (secs < 60) return `${Math.max(1, secs)} 秒`;
+    if (secs < 3600) return `${Math.floor(secs / 60)} 分 ${secs % 60} 秒`;
+    return `${Math.floor(secs / 3600)} 小时 ${Math.round((secs % 3600) / 60)} 分`;
   }
   function formatTime(v) {
     const s = String(v || '');
     if (/^\d{13}$/.test(s)) return new Date(Number(s)).toLocaleString('zh-CN', { hour12: false });
     const m = s.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/);
-    if (m) return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
+    if (m) return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}`;
     return s;
   }
+  const formatDate = (v) => formatTime(v).slice(0, 10);
   const extOf = (name) => (String(name).includes('.') ? String(name).split('.').pop().toLowerCase() : '');
   const IMAGE_EXT = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'avif'];
   const VIDEO_EXT = ['mp4', 'm4v', 'webm', 'ogv', 'mov'];
   const AUDIO_EXT = ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus'];
   const TEXT_EXT = ['txt', 'md', 'log', 'csv', 'tsv', 'json', 'xml', 'yaml', 'yml', 'ini', 'conf', 'toml', 'js', 'mjs', 'ts', 'tsx', 'jsx', 'py', 'go', 'rs', 'java', 'kt', 'c', 'h', 'cpp', 'hpp', 'cs', 'sh', 'bat', 'ps1', 'css', 'scss', 'html', 'htm', 'svg', 'sql', 'srt', 'vtt'];
+  const CODE_EXT = ['js', 'mjs', 'ts', 'tsx', 'jsx', 'py', 'go', 'rs', 'java', 'kt', 'c', 'h', 'cpp', 'hpp', 'cs', 'sh', 'bat', 'ps1', 'css', 'scss', 'html', 'htm', 'sql', 'json', 'xml', 'yaml', 'yml', 'toml'];
   function iconFor(it) {
-    if (it.type === 0) return '/icons/folder.png';
+    if (it.type === 0) return '/icons/folder.svg';
     const ext = extOf(it.name);
-    if (IMAGE_EXT.includes(ext) || ['svg', 'heic'].includes(ext)) return '/icons/image.png';
-    if (VIDEO_EXT.includes(ext) || ['mkv', 'avi', 'flv', 'wmv', 'mpg', 'mpeg'].includes(ext)) return '/icons/video.png';
-    if (AUDIO_EXT.includes(ext) || ['wma', 'ape'].includes(ext)) return '/icons/music.png';
-    if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'iso', 'tgz'].includes(ext)) return '/icons/archive.png';
-    return '/icons/file.png';
+    if (IMAGE_EXT.includes(ext) || ['svg', 'heic', 'heif', 'tif', 'tiff', 'raw'].includes(ext)) return '/icons/image.svg';
+    if (VIDEO_EXT.includes(ext) || ['mkv', 'avi', 'flv', 'wmv', 'mpg', 'mpeg', 'rmvb', '3gp'].includes(ext)) return '/icons/video.svg';
+    if (AUDIO_EXT.includes(ext) || ['wma', 'ape', 'mid'].includes(ext)) return '/icons/audio.svg';
+    if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'iso', 'tgz', 'zst', 'dmg'].includes(ext)) return '/icons/archive.svg';
+    if (ext === 'pdf') return '/icons/pdf.svg';
+    if (['doc', 'docx', 'pages', 'rtf', 'odt', 'wps'].includes(ext)) return '/icons/doc.svg';
+    if (['xls', 'xlsx', 'csv', 'numbers', 'ods', 'et'].includes(ext)) return '/icons/sheet.svg';
+    if (['ppt', 'pptx', 'key', 'odp', 'dps'].includes(ext)) return '/icons/slide.svg';
+    if (['apk', 'exe', 'msi', 'ipa', 'deb', 'rpm', 'appimage', 'pkg'].includes(ext)) return '/icons/app.svg';
+    if (CODE_EXT.includes(ext)) return '/icons/code.svg';
+    if (['txt', 'md', 'log', 'ini', 'conf', 'srt', 'vtt', 'tsv'].includes(ext)) return '/icons/text.svg';
+    return '/icons/file.svg';
   }
 
   // ------------------------------------------------------------------ auth views
+  function hideApp() {
+    $('appView').hidden = true;
+    $('uploadPanel').hidden = true;
+    $('xferPill').hidden = true;
+    closeMenu();
+    while (modalStack.length) modalStack[modalStack.length - 1].close();
+  }
   function showLogin(message) {
     state.user = null;
-    $('appView').hidden = true;
+    hideApp();
     $('passwordView').hidden = true;
-    $('topActions').hidden = true;
-    $('uploadPanel').hidden = true;
-    while (modalStack.length) modalStack[modalStack.length - 1].close();
     $('loginView').hidden = false;
+    document.title = '登录 · 猪云';
     $('loginError').textContent = message && message !== '请先登录' ? message : '';
     setTimeout(() => $('loginUser').focus(), 0);
   }
 
   function showForcePassword() {
+    hideApp();
     $('loginView').hidden = true;
-    $('appView').hidden = true;
-    $('topActions').hidden = true;
-    $('uploadPanel').hidden = true;
     $('passwordView').hidden = false;
+    document.title = '设置新密码 · 猪云';
     $('passwordError').textContent = '';
     setTimeout(() => $('oldPass').focus(), 0);
   }
@@ -322,22 +441,212 @@
     state.root = me.root;
     state.stack = [me.root];
     state.page = 0;
+    state.homeFolders = null;
     if (me.user.mustChangePassword) return showForcePassword();
     $('loginView').hidden = true;
     $('passwordView').hidden = true;
     $('appView').hidden = false;
-    $('topActions').hidden = false;
     $('userName').textContent = me.user.username;
-    const roleLabel = { admin: '管理员', editor: '编辑', viewer: '只读' }[me.user.role] || me.user.role;
-    $('userRole').textContent = roleLabel;
+    $('userAvatar').textContent = (me.user.username || '?').slice(0, 1);
+    $('userRole').textContent = ROLE_LABEL[me.user.role] || me.user.role;
     $('userRole').className = `role-badge ${me.user.role}`;
-    $('adminBtn').hidden = !can('admin');
+    $('navAdmin').hidden = !can('admin');
+    $('tabAdmin').hidden = !can('admin');
     document.querySelectorAll('[data-perm]').forEach((el) => { el.hidden = !can(el.dataset.perm); });
     if (!me.wopan.configured) {
-      toast(can('admin') ? '云盘尚未登录：请在「管理 → 云盘账号」中用短信登录' : '云盘尚未登录，请联系管理员', 'error', 8000);
+      toast(can('admin') ? '云盘尚未登录：请在「管理后台 → 云盘账号」中用短信登录' : '云盘尚未登录，请联系管理员', 'error', 8000);
     }
     renderPendingUploads();
-    await load(0);
+    showView(currentRoute());
+    loadStats();
+  }
+  const ROLE_LABEL = { admin: '管理员', editor: '编辑', viewer: '只读' };
+
+  // ------------------------------------------------------------------ views / routing
+  // 地址栏只记录当前页面（#/home、#/files、#/admin），文件夹路径保存在内存中。
+  const VIEWS = { home: '首页', files: '全部文件', admin: '管理后台' };
+  let view = '';
+  function currentRoute() {
+    const m = location.hash.match(/^#\/(\w+)/);
+    const v = m && VIEWS[m[1]] ? m[1] : 'home';
+    return v === 'admin' && !can('admin') ? 'home' : v;
+  }
+  function go(v) {
+    if (location.hash !== `#/${v}`) location.hash = `#/${v}`;
+    else showView(v);
+  }
+  window.addEventListener('hashchange', () => { if (state.user && !$('appView').hidden) showView(currentRoute()); });
+  function showView(v) {
+    const changed = v !== view;
+    view = v;
+    for (const k of Object.keys(VIEWS)) $(`${k}View`).hidden = k !== v;
+    document.querySelectorAll('[data-view]').forEach((el) => el.classList.toggle('active', el.dataset.view === v));
+    $('pageTitle').textContent = VIEWS[v];
+    document.title = `${VIEWS[v]} · 猪云`;
+    closeMenu();
+    if (v === 'home') renderHome();
+    if (v === 'files') load(state.page, false, true);
+    if (v === 'admin') openAdmin();
+    if (changed) window.scrollTo(0, 0);
+  }
+  // 上传目标：在文件页上传到当前文件夹，其它页面上传到根目录。
+  const uploadDir = () => (view === 'files' && currentDir() ? currentDir() : state.root);
+
+  // ------------------------------------------------------------------ home
+  const stats = { account: null, accountAt: 0, accountErr: '', traffic: null, trafficAt: 0 };
+  function loadStats(force = false) {
+    loadAccount(force);
+    loadTraffic(force);
+  }
+  async function loadAccount(force = false) {
+    if (!force && stats.account && Date.now() - stats.accountAt < 5 * 60e3) return renderStorage();
+    try {
+      stats.account = await api('GET', '/api/account');
+      stats.accountAt = Date.now();
+      stats.accountErr = '';
+    } catch (e) {
+      stats.accountErr = e.message;
+    }
+    renderStorage();
+  }
+  async function loadTraffic(force = false) {
+    if (!force && stats.traffic && Date.now() - stats.trafficAt < 60e3) return renderTraffic();
+    try {
+      stats.traffic = await api('GET', '/api/traffic');
+      stats.trafficAt = Date.now();
+    } catch (_) { /* 保留上次的数据 */ }
+    renderTraffic();
+  }
+
+  const storageRing = makeRing({ size: 112, stroke: 10 });
+  const ringLabel = h('div', { class: 'ring-label' });
+  $('storageRing').append(storageRing.el, ringLabel);
+  const pctText = (p) => (p > 0 && p < 1 ? '<1' : p >= 99.95 && p < 100 ? '99.9' : p < 10 ? p.toFixed(1) : p.toFixed(0));
+
+  function renderStorage() {
+    const d = stats.account;
+    if (!d) {
+      $('storageUsed').textContent = '—';
+      $('storageFree').textContent = stats.accountErr || '加载中…';
+      $('sideStorageText').textContent = '—';
+      return;
+    }
+    const pct = d.totalSize ? Math.min(100, (d.usedSize / d.totalSize) * 100) : 0;
+    storageRing.set(pct / 100);
+    ringLabel.replaceChildren(h('div', null, `${pctText(pct)}%`, h('small', { text: '已使用' })));
+    $('storageUsed').textContent = formatSize(d.usedSize);
+    $('storageTotal').textContent = `/ ${formatSize(d.totalSize)}`;
+    $('storageFree').textContent = `剩余 ${formatSize(Math.max(0, d.totalSize - d.usedSize))}${d.vipLevel && d.vipLevel !== '0' ? ` · ${d.vipLevel}` : ''}`;
+    const parts = [['video', '视频', d.videoSize], ['image', '图片', d.imageSize], ['audio', '音频', d.audioSize], ['other', '其他', d.otherSize]];
+    const known = parts.reduce((s, p) => s + (p[2] || 0), 0);
+    if (!known && d.usedSize) parts[3][2] = d.usedSize;
+    const base = d.totalSize || 1;
+    $('storageSeg').replaceChildren(...parts.filter((p) => p[2] > 0).map(([k, , v]) => {
+      const s = h('span', { class: `c-${k}`, title: formatSize(v) });
+      s.style.width = `${Math.max(0.6, (v / base) * 100)}%`;
+      return s;
+    }));
+    $('storageLegend').replaceChildren(...parts.filter((p) => p[2] > 0).map(([k, label, v]) => h('span', { class: `c-${k}`, text: `${label} ${formatSize(v)}` })));
+    $('sideStorageText').textContent = `${pctText(pct)}%`;
+    $('sideStorageFoot').textContent = `${formatSize(d.usedSize)} / ${formatSize(d.totalSize)}`;
+    const bar = $('sideStorageBar');
+    bar.style.width = `${pct.toFixed(1)}%`;
+    bar.classList.toggle('warn', pct >= 85 && pct < 95);
+    bar.classList.toggle('bad', pct >= 95);
+  }
+
+  // 高速流量（上传中转的月流量）的状态文字：考虑服务端数据和本机记录的暂停状态。
+  function trafficState() {
+    const t = stats.traffic;
+    if (!t) return { key: 'loading' };
+    if (!t.configured) return { key: 'off', chip: '未启用', cls: 'warn', note: '管理员未开启高速通道，上传全部走标准通道。' };
+    if (!t.available) return { key: 'down', chip: '连接中断', cls: 'bad', note: '高速通道暂时连不上，上传会自动全部走标准通道。' };
+    if (t.exceeded || (t.quotaBytes && t.remainingBytes <= 0)) return { key: 'empty', chip: '已用完', cls: 'bad', note: '本月高速流量已用完，上传自动走标准通道，重置后恢复。' };
+    if (Date.now() < relay.downUntil) return { key: 'paused', chip: '暂停中', cls: 'warn', note: `${relay.reason || '高速通道暂停'}，本机暂时全部走标准通道，稍后自动恢复。` };
+    return { key: 'ok', chip: '可用', cls: 'ok', note: '上传时自动启用高速通道，与标准通道并行传输。' };
+  }
+  function renderTraffic() {
+    const t = stats.traffic;
+    const st = trafficState();
+    const chip = $('trafficChip');
+    chip.textContent = st.chip || '';
+    chip.className = `chip ${st.cls || ''}`;
+    $('trafficNote').textContent = st.note || '';
+    $('sideTraffic').hidden = !t || !t.configured;
+    if (!t || !t.configured || !t.available) {
+      $('trafficLeft').textContent = st.key === 'loading' ? '—' : st.key === 'off' ? '未启用' : '—';
+      $('trafficQuota').textContent = '';
+      $('trafficBar').style.width = '0%';
+      $('trafficUsed').textContent = '';
+      $('trafficReset').textContent = '';
+      $('sideTrafficText').textContent = st.chip || '—';
+      $('sideTrafficFoot').textContent = '';
+      $('sideTrafficBar').style.width = '0%';
+      return;
+    }
+    const unlimited = !t.quotaBytes;
+    const left = unlimited ? 0 : t.remainingBytes;
+    const pct = unlimited ? 100 : Math.max(0, Math.min(100, (left / t.quotaBytes) * 100));
+    $('trafficLeft').textContent = unlimited ? '不限量' : formatSize(left);
+    $('trafficQuota').textContent = unlimited ? '' : `/ ${formatSize(t.quotaBytes)}`;
+    $('trafficBar').style.width = `${pct.toFixed(2)}%`;
+    $('trafficUsed').textContent = `本月已用 ${formatSize(t.usedBytes)}`;
+    const reset = t.resetsAt ? new Date(t.resetsAt) : null;
+    $('trafficReset').textContent = reset ? `${reset.getUTCMonth() + 1} 月 ${reset.getUTCDate()} 日重置` : `每月 ${t.resetDay} 日重置`;
+    $('sideTrafficText').textContent = unlimited ? '不限量' : formatSize(left);
+    $('sideTrafficFoot').textContent = unlimited ? `本月已用 ${formatSize(t.usedBytes)}` : `剩余 · 共 ${formatSize(t.quotaBytes)}`;
+    const bar = $('sideTrafficBar');
+    bar.style.width = `${pct.toFixed(1)}%`;
+    bar.classList.toggle('warn', !unlimited && pct < 10 && pct > 0);
+    bar.classList.toggle('bad', !unlimited && pct <= 0);
+  }
+
+  function greeting() {
+    const hr = new Date().getHours();
+    return hr < 5 ? '夜深了' : hr < 11 ? '早上好' : hr < 13 ? '中午好' : hr < 18 ? '下午好' : '晚上好';
+  }
+  async function renderHome(force = false) {
+    $('helloText').textContent = `${greeting()}，${state.user.username}`;
+    $('helloSub').textContent = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
+    renderStorage();
+    renderTraffic();
+    loadStats(force);
+    const box = $('homeFolders');
+    const root = state.root;
+    const key = listKey(root, 0);
+    const hit = !force && listCache.get(key);
+    let data = hit && Date.now() - hit.at < LIST_STALE_MS ? hit.data : null;
+    if (!data) {
+      if (!state.homeFolders) box.replaceChildren(...Array.from({ length: 6 }, () => h('div', { class: 'skeleton' })));
+      try {
+        data = await api('GET', `/api/list?${qs(root, { page: '0', pageSize: String(state.pageSize) })}`);
+        listCache.set(key, { data, at: Date.now() });
+      } catch (e) {
+        box.replaceChildren(h('div', { class: 'folder-empty error-text', text: e.message }));
+        return;
+      }
+    }
+    state.homeFolders = data.items.filter((i) => i.type === 0).slice(0, 12);
+    if (view !== 'home') return;
+    if (!state.homeFolders.length) {
+      box.replaceChildren(h('div', { class: 'folder-empty' }, '还没有文件夹', can('write') ? h('div', null, h('button', { class: 'small', onclick: () => mkdirIn(state.root) }, icon('folderPlus'), '新建文件夹')) : null));
+      return;
+    }
+    box.replaceChildren(...state.homeFolders.map((f) => h('button', {
+      class: 'folder-tile',
+      title: f.name,
+      onclick: () => { state.stack = [state.root, { ...refOf(f), name: f.name }]; state.page = 0; go('files'); },
+    }, h('img', { src: '/icons/folder.svg', alt: '' }), h('span', null, h('b', { text: f.name }), h('small', { text: formatDate(f.createTime) })))));
+  }
+
+  async function mkdirIn(dir) {
+    const name = await promptText({ title: '新建文件夹', label: '文件夹名称' });
+    if (!name) return;
+    try {
+      await api('POST', '/api/mkdir', { parent: refOf(dir), name });
+      toast('已创建');
+      if (view === 'files') load(state.page); else renderHome(true);
+    } catch (e) { fail(e); }
   }
 
   // ------------------------------------------------------------------ listing
@@ -383,7 +692,7 @@
       render();
       if (age < LIST_FRESH_MS) return;
     } else {
-      $('rows').replaceChildren(h('tr', null, h('td', { colspan: 5, class: 'empty', text: '加载中…' })));
+      renderLoading();
     }
     state.loading = true;
     try {
@@ -407,7 +716,7 @@
       render();
     } catch (err) {
       if (seq !== state.loadSeq) return;
-      $('rows').replaceChildren(h('tr', null, h('td', { colspan: 5, class: 'empty error-text', text: err.message })));
+      renderError(err.message);
     } finally {
       if (seq === state.loadSeq) state.loading = false;
       renderPager();
@@ -423,66 +732,131 @@
     const nav = $('crumbs');
     nav.replaceChildren();
     state.stack.forEach((d, i) => {
-      if (i > 0) nav.append(h('span', { class: 'sep', text: '/' }));
+      if (i > 0) nav.append(h('span', { class: 'sep' }, icon('chevronRight')));
       const last = i === state.stack.length - 1;
       nav.append(h('button', {
         class: last ? 'current' : '',
         text: d.name,
+        title: d.name,
         onclick: () => { if (last) return; state.stack = state.stack.slice(0, i + 1); load(0, false, true); },
       }));
     });
+    // 路径太长时只显示根目录、省略号和最后两级
+    const crumbs = nav.querySelectorAll('button');
+    if (crumbs.length > 4) {
+      for (let i = 1; i < crumbs.length - 2; i++) { crumbs[i].hidden = true; crumbs[i].previousSibling.hidden = true; }
+      crumbs[0].after(h('span', { class: 'sep' }, icon('chevronRight')), h('span', { class: 'sep', text: '…' }));
+    }
     $('backBtn').disabled = state.stack.length <= 1;
   }
 
   function renderPager() {
-    $('pageInfo').textContent = `第 ${state.page + 1} 页`;
+    $('pageInfo').textContent = state.items.length ? `第 ${state.page + 1} 页 · ${state.items.length} 项` : `第 ${state.page + 1} 页`;
     $('pagePrev').disabled = state.page <= 0 || state.loading;
     $('pageNext').disabled = !state.hasMore || state.loading;
+    $('pagePrev').hidden = $('pageNext').hidden = state.page === 0 && !state.hasMore;
   }
 
   function renderBulk() {
     const n = state.selected.size;
     $('bulkBar').hidden = n === 0;
+    $('toolbar').hidden = n > 0;
     $('bulkCount').textContent = `已选 ${n} 项`;
     $('checkAll').checked = n > 0 && n === state.items.length;
     $('checkAll').indeterminate = n > 0 && n < state.items.length;
   }
 
+  const isTouch = () => window.matchMedia('(max-width: 760px)').matches;
+  function toggleSel(it, on, el) {
+    if (on) state.selected.set(it.id, it); else state.selected.delete(it.id);
+    if (el) {
+      el.classList.toggle('selected', on);
+      const cb = el.querySelector('input[type=checkbox]');
+      if (cb) cb.checked = on;
+    }
+    renderBulk();
+  }
+  const openItem = (it) => (it.type === 0 ? enter(it) : preview(it));
+  const lockBadge = () => h('span', { class: 'lock', title: '受限文件夹' }, icon('lock'), '受限');
+
+  function emptyState() {
+    const art = svg('svg', { viewBox: '0 0 140 110', 'aria-hidden': 'true' },
+      svg('ellipse', { cx: 70, cy: 98, rx: 50, ry: 6, fill: '#eef0f4' }),
+      svg('path', { d: 'M26 30a6 6 0 0 1 6-6h24l8 8h44a6 6 0 0 1 6 6v50a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z', fill: '#ffd36b' }),
+      svg('path', { d: 'M26 44a6 6 0 0 1 6-6h76a6 6 0 0 1 6 6v44a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z', fill: '#ffe39a' }),
+      svg('path', { d: 'M70 54v22M61 63l9-9 9 9', fill: 'none', stroke: '#2f6bff', 'stroke-width': 4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+      svg('circle', { cx: 116, cy: 22, r: 5, fill: '#c9d6ff' }), svg('circle', { cx: 20, cy: 18, r: 3, fill: '#e3dcff' }));
+    return h('div', { class: 'empty-state' }, art, h('b', { text: '这里还没有文件' }),
+      h('span', { text: can('write') ? '把文件拖到这里，或点击下方按钮上传' : '空文件夹' }),
+      can('write') ? h('button', { class: 'primary', onclick: () => $('fileInput').click() }, icon('upload'), '上传文件') : null);
+  }
+
+  function rowItem(it) {
+    const isDir = it.type === 0;
+    const sel = state.selected.has(it.id);
+    const row = h('div', { class: `row-item${sel ? ' selected' : ''}`, dataset: { id: it.id } });
+    const check = h('input', { type: 'checkbox', 'aria-label': `选择 ${it.name}`, checked: sel, onchange: (e) => toggleSel(it, e.target.checked, row) });
+    const ops = h('div', { class: 'ops' });
+    if (!isDir) ops.append(iconBtn('download', '下载', () => download(it), 'hov'));
+    if (can('share')) ops.append(iconBtn('share', '分享', () => shareDialog([it]), 'hov'));
+    const more = iconBtn('more', `更多操作：${it.name}`, () => openMenu(more, itemMenu(it)));
+    more.setAttribute('aria-haspopup', 'menu');
+    ops.append(more);
+    row.append(
+      h('label', { class: 'col-check' }, check),
+      h('div', { class: 'name-cell' },
+        h('img', { src: iconFor(it), alt: '' }),
+        h('div', { class: 'name-col' },
+          h('button', { class: 'name-btn', text: it.name, title: it.name, onclick: () => openItem(it) }),
+          h('div', { class: 'meta', text: isDir ? formatTime(it.createTime) : `${formatSize(it.size)} · ${formatTime(it.createTime)}` })),
+        it.restricted ? lockBadge() : null),
+      h('div', { class: 'cell-size', text: isDir ? '—' : formatSize(it.size) }),
+      h('div', { class: 'cell-time', text: formatTime(it.createTime) }),
+      ops);
+    // 点击行的空白处：手机上直接打开，电脑上切换选中；双击打开；右键弹出菜单。
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('button, input, label, a')) return;
+      if (isTouch()) openItem(it); else toggleSel(it, !state.selected.has(it.id), row);
+    });
+    row.addEventListener('dblclick', (e) => { if (!e.target.closest('button, input, label')) openItem(it); });
+    row.addEventListener('contextmenu', (e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, itemMenu(it)); });
+    return row;
+  }
+
+  function gridItem(it) {
+    const isDir = it.type === 0;
+    const sel = state.selected.has(it.id);
+    const el = h('div', { class: `grid-item${sel ? ' selected' : ''}`, title: it.name, tabindex: 0, role: 'button', dataset: { id: it.id } });
+    const check = h('input', { type: 'checkbox', class: 'g-check', 'aria-label': `选择 ${it.name}`, checked: sel, onchange: (e) => toggleSel(it, e.target.checked, el) });
+    const more = iconBtn('more', `更多操作：${it.name}`, () => openMenu(more, itemMenu(it)), 'g-more');
+    el.append(check, more, h('img', { src: iconFor(it), alt: '' }), h('div', { class: 'g-name', text: it.name }),
+      h('div', { class: 'g-meta', text: isDir ? formatDate(it.createTime) : formatSize(it.size) }));
+    if (it.restricted) el.append(lockBadge());
+    el.addEventListener('click', (e) => { if (!e.target.closest('button, input')) openItem(it); });
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === el) openItem(it); });
+    el.addEventListener('contextmenu', (e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, itemMenu(it)); });
+    return el;
+  }
+
+  function renderLoading() {
+    $('rows').className = 'rows';
+    $('rows').replaceChildren(h('div', { class: 'loading-rows' }, ...Array.from({ length: 6 }, () => h('div', { class: 'skeleton' }))));
+  }
+  function renderError(message) {
+    $('rows').className = 'rows';
+    $('rows').replaceChildren(h('div', { class: 'empty-state' }, icon('warn'), h('b', { text: '加载失败' }), h('span', { class: 'error-text', text: message }),
+      h('button', { onclick: () => load(state.page) }, icon('refresh'), '重试')));
+  }
+
   function render() {
     renderCrumbs();
-    const tbody = $('rows');
-    tbody.replaceChildren();
-    if (!state.items.length) {
-      tbody.append(h('tr', null, h('td', { colspan: 5, class: 'empty', text: '空文件夹' })));
-    }
-    for (const it of state.items) {
-      const isDir = it.type === 0;
-      const check = h('input', {
-        type: 'checkbox',
-        'aria-label': `选择 ${it.name}`,
-        checked: state.selected.has(it.id),
-        onchange: (e) => { if (e.target.checked) state.selected.set(it.id, it); else state.selected.delete(it.id); renderBulk(); },
-      });
-      const nameBtn = h('button', { class: 'name-btn', text: it.name, title: it.name, onclick: () => (isDir ? enter(it) : preview(it)) });
-      const ops = h('div', { class: 'ops' });
-      if (isDir) {
-        ops.append(h('button', { class: 'small', text: '打开', onclick: () => enter(it) }));
-      } else {
-        ops.append(h('button', { class: 'small opt', text: '预览', onclick: () => preview(it) }));
-        ops.append(h('button', { class: 'small opt-m', text: '下载', onclick: () => download(it) }));
-      }
-      const more = h('button', { class: 'small more-btn', text: '更多', 'aria-label': `更多操作：${it.name}`, 'aria-haspopup': 'menu', onclick: () => openMenu(more, itemMenu(it)) });
-      ops.append(more);
-      tbody.append(h('tr', { class: isDir ? 'dir' : 'file' },
-        h('td', { class: 'col-check' }, check),
-        h('td', { class: 'col-name' }, h('div', { class: 'name-cell' }, h('img', { src: iconFor(it), alt: '' }),
-          h('div', { class: 'name-col' }, nameBtn, h('div', { class: 'meta show-mobile', text: isDir ? formatTime(it.createTime) : `${formatSize(it.size)} · ${formatTime(it.createTime)}` })),
-          it.restricted ? h('span', { class: 'lock', text: '受限' }) : null)),
-        h('td', { class: 'col-size hide-mobile', text: isDir ? '-' : formatSize(it.size) }),
-        h('td', { class: 'col-time hide-mobile', text: formatTime(it.createTime) }),
-        h('td', { class: 'col-ops' }, ops),
-      ));
-    }
+    const grid = state.viewMode === 'grid' && !isTouch(); // 手机上固定用列表
+    const box = $('rows');
+    box.className = `rows${grid ? ' grid' : ''}`;
+    $('listHead').hidden = grid || !state.items.length;
+    $('viewList').classList.toggle('active', !grid);
+    $('viewGrid').classList.toggle('active', grid);
+    box.replaceChildren(...(state.items.length ? state.items.map((it) => (grid ? gridItem(it) : rowItem(it))) : [emptyState()]));
     renderBulk();
     renderPager();
   }
@@ -490,17 +864,17 @@
   function itemMenu(it) {
     const isDir = it.type === 0;
     return [
-      isDir ? { label: '打包下载', onClick: () => packDownload([it]) } : { label: '预览', onClick: () => preview(it) },
-      !isDir && { label: '下载', onClick: () => download(it) },
-      !isDir && { label: '通过服务器下载', onClick: () => download(it, true) },
-      can('share') && { label: '分享 / 链接', onClick: () => shareDialog([it]) },
+      isDir ? { label: '打开', icon: 'folder', onClick: () => enter(it) } : { label: '预览', icon: 'eye', onClick: () => preview(it) },
+      isDir ? { label: '打包下载', icon: 'download', onClick: () => packDownload([it]) } : { label: '下载', icon: 'download', onClick: () => download(it) },
+      !isDir && { label: '通过服务器下载', icon: 'server', onClick: () => download(it, true) },
+      can('share') && { label: '分享 / 链接', icon: 'share', onClick: () => shareDialog([it]) },
       can('write') && '-',
-      can('write') && { label: '重命名', onClick: () => renameItem(it) },
-      can('write') && { label: '移动到…', onClick: () => moveCopy([it], 'move') },
-      can('write') && { label: '复制到…', onClick: () => moveCopy([it], 'copy') },
-      can('admin') && isDir && { label: '访问权限…', onClick: () => aclDialog(it) },
+      can('write') && { label: '重命名', icon: 'edit', onClick: () => renameItem(it) },
+      can('write') && { label: '移动到…', icon: 'move', onClick: () => moveCopy([it], 'move') },
+      can('write') && { label: '复制到…', icon: 'copy', onClick: () => moveCopy([it], 'copy') },
+      can('admin') && isDir && { label: '访问权限…', icon: 'lock', onClick: () => aclDialog(it) },
       can('write') && '-',
-      can('write') && { label: '删除', danger: true, onClick: () => deleteItems([it]) },
+      can('write') && { label: '删除', icon: 'trash', danger: true, onClick: () => deleteItems([it]) },
     ];
   }
 
@@ -510,6 +884,13 @@
   $('pagePrev').onclick = () => { if (state.page > 0) load(state.page - 1, false, true); };
   $('pageNext').onclick = () => { if (state.hasMore) load(state.page + 1, false, true); };
   $('pageSize').onchange = () => { state.pageSize = Number($('pageSize').value) || 50; load(0); };
+  const setViewMode = (mode) => {
+    state.viewMode = mode;
+    try { localStorage.setItem('wopan.viewMode', mode); } catch (_) { /* ignore */ }
+    render();
+  };
+  $('viewList').onclick = () => setViewMode('list');
+  $('viewGrid').onclick = () => setViewMode('grid');
   $('checkAll').onchange = (e) => {
     state.selected.clear();
     if (e.target.checked) for (const it of state.items) state.selected.set(it.id, it);
@@ -521,16 +902,7 @@
   $('bulkMove').onclick = () => moveCopy([...state.selected.values()], 'move');
   $('bulkCopy').onclick = () => moveCopy([...state.selected.values()], 'copy');
   $('bulkDelete').onclick = () => deleteItems([...state.selected.values()]);
-
-  $('mkdirBtn').onclick = async () => {
-    const name = await promptText({ title: '新建文件夹', label: '文件夹名称' });
-    if (!name) return;
-    try {
-      await api('POST', '/api/mkdir', { parent: refOf(currentDir()), name });
-      toast('已创建');
-      load(state.page);
-    } catch (e) { fail(e); }
-  };
+  $('mkdirBtn').onclick = () => mkdirIn(currentDir());
 
   async function renameItem(it) {
     const name = await promptText({ title: '重命名', label: '新名称', value: it.name });
@@ -692,7 +1064,7 @@
       const refresh = async () => {
         crumbs.replaceChildren();
         stack.forEach((d, i) => {
-          if (i) crumbs.append(h('span', { class: 'sep', text: '/' }));
+          if (i) crumbs.append(h('span', { class: 'sep' }, icon('chevronRight')));
           crumbs.append(h('button', { class: i === stack.length - 1 ? 'current' : '', text: d.name, onclick: () => { stack.splice(i + 1); refresh(); } }));
         });
         list.replaceChildren(h('div', { class: 'empty', text: '加载中…' }));
@@ -700,7 +1072,7 @@
           const top = stack[stack.length - 1];
           const data = await api('GET', `/api/list?${qs(top, { page: '0', pageSize: '200' })}`);
           const dirs = data.items.filter((i) => i.type === 0 && !exclude.has(i.id));
-          list.replaceChildren(...(dirs.length ? dirs.map((d) => h('button', { onclick: () => { stack.push({ ...refOf(d), name: d.name }); refresh(); } }, h('img', { src: '/icons/folder.png', alt: '' }), d.name)) : [h('div', { class: 'empty', text: '没有子文件夹' })]));
+          list.replaceChildren(...(dirs.length ? dirs.map((d) => h('button', { onclick: () => { stack.push({ ...refOf(d), name: d.name }); refresh(); } }, h('img', { src: '/icons/folder.svg', alt: '' }), d.name)) : [h('div', { class: 'empty', text: '没有子文件夹' })]));
         } catch (e) {
           list.replaceChildren(h('div', { class: 'empty error-text', text: e.message }));
         }
@@ -729,7 +1101,7 @@
   // ------------------------------------------------------------------ uploads
   // connRate：实测的「Worker → 云盘」单连接上传速度（字节/秒），初始保守按 0.2 MB/s，之后用本机保存的实测值。
   const savedRate = Number((() => { try { return localStorage.getItem('wopan.connRate'); } catch (_) { return 0; } })());
-  const uploads = { queue: [], active: 0, max: 3, reloadTimer: null, running: new Set(), connRate: savedRate > 16 * 1024 && savedRate < 64 * 1024 * 1024 ? savedRate : 0.2 * 1024 * 1024 };
+  const uploads = { queue: [], active: 0, max: 3, reloadTimer: null, running: new Set(), activeTasks: new Set(), connRate: savedRate > 16 * 1024 && savedRate < 64 * 1024 * 1024 ? savedRate : 0.2 * 1024 * 1024 };
   // 单个文件同时上传的分片数，以及所有文件合计同时在传的分片上限。
   // 实测：每个分片单连接约 0.3 MB/s，9 路并发时单片耗时不变，云盘也接受乱序分片。
   // Worker 并发：有中转时 8 片；中转不可用（未配置、暂停、流量用完）时全走 Worker，提高到 12 片。
@@ -818,32 +1190,159 @@
     if (uploads.active > 0 || uploads.queue.length) { e.preventDefault(); e.returnValue = ''; }
   });
 
+  // ------------------------------------------------------------------ 传输列表 UI
+  // 双通道动画：上方是高速通道（中转），下方是标准通道（Worker），两条通道里流动的光点速度跟随实时速度。
+  const flows = new Set();
+  let flowRaf = 0;
+  let flowLast = 0;
+  function flowTick(t) {
+    const dt = flowLast ? Math.min(0.1, (t - flowLast) / 1000) : 0;
+    flowLast = t;
+    for (const f of flows) f.step(dt);
+    flowRaf = flows.size && !$('uploadPanel').hidden && !document.hidden ? requestAnimationFrame(flowTick) : 0;
+    if (!flowRaf) flowLast = 0;
+  }
+  const kickFlows = () => { if (!flowRaf && flows.size && !$('uploadPanel').hidden && !document.hidden) flowRaf = requestAnimationFrame(flowTick); };
+  document.addEventListener('visibilitychange', kickFlows);
+  // 光点速度（路径单位/秒，整条通道约 300）：对数映射，慢速也看得出在动，快速时明显更快。
+  const laneSpeed = (bps) => (bps > 0 ? 34 + 58 * Math.log2(1 + bps / 1048576) : 0);
+
+  function makeFlow() {
+    const id = `fl${++svgUid}`;
+    const FAST = 'M41 42C78 42 86 18 124 18H236C274 18 282 42 319 42';
+    const STD = 'M41 42C78 42 86 66 124 66H236C274 66 282 42 319 42';
+    const lane = (d, cls, extra = {}) => svg('path', { d, class: cls, pathLength: 300, ...extra });
+    const grad = `url(#${id})`;
+    const fastFlow = lane(FAST, 'lane-flow lane-fast', { stroke: grad });
+    const stdFlow = lane(STD, 'lane-flow lane-std');
+    const comet = lane(FAST, 'comet');
+    const fastLabel = svg('text', { x: 128, y: 37, class: 'lane-label fast' }, '高速通道');
+    const fastRate = svg('text', { x: 176, y: 37, class: 'lane-rate' });
+    const stdLabel = svg('text', { x: 128, y: 54, class: 'lane-label std' }, '标准通道');
+    const stdRate = svg('text', { x: 176, y: 54, class: 'lane-rate' });
+    const sparks = [[-10, -6], [10, -7], [1, -12]].map(([dx, dy]) => {
+      const c = svg('circle', { cx: 180, cy: 18, r: 1.7, class: 'spark' });
+      c.style.setProperty('--dx', `${dx}px`);
+      c.style.setProperty('--dy', `${dy}px`);
+      return c;
+    });
+    const el = svg('svg', { viewBox: '0 0 360 84', 'aria-hidden': 'true' },
+      svg('defs', null, svg('linearGradient', { id, gradientUnits: 'userSpaceOnUse', x1: 41, y1: 0, x2: 319, y2: 0 },
+        svg('stop', { offset: 0, 'stop-color': '#2f6bff' }), svg('stop', { offset: 0.5, 'stop-color': '#7b5cff' }), svg('stop', { offset: 1, 'stop-color': '#2f6bff' }))),
+      lane(FAST, 'lane-track'), lane(STD, 'lane-track'),
+      lane(FAST, 'lane-glow lane-glow-fast', { stroke: grad }),
+      fastFlow, comet, stdFlow,
+      fastLabel, fastRate, stdLabel, stdRate,
+      svg('circle', { cx: 26, cy: 42, r: 15, class: 'node' }),
+      svg('path', { d: 'M26 48V36.5M21.5 41 26 36.5 30.5 41', class: 'node-glyph' }),
+      svg('circle', { cx: 334, cy: 42, r: 15, class: 'dest-ring' }),
+      svg('circle', { cx: 334, cy: 42, r: 15, class: 'node' }),
+      svg('path', { d: 'M327.6 47h12.2a4 4 0 0 0 .4-7.98 5.6 5.6 0 0 0-10.8-1.2A4.6 4.6 0 0 0 327.6 47z', class: 'node-glyph' }),
+      svg('g', { class: 'badge-fast' }, svg('circle', { cx: 180, cy: 18, r: 10, fill: grad }),
+        svg('path', { d: 'M181.6 11.2 175.4 19.2h4.3l-1 6.1 6.2-8.1h-4.4z', class: 'bolt', fill: '#ffb21a' })),
+      ...sparks,
+      svg('g', { class: 'badge-std' }, svg('circle', { cx: 180, cy: 66, r: 8 }),
+        svg('path', { d: 'M176 66h8M180 62c1.6 1.2 1.6 6.8 0 8M180 62c-1.6 1.2-1.6 6.8 0 8', fill: 'none', stroke: '#fff', 'stroke-width': 1.2, 'stroke-linecap': 'round' }),
+        svg('circle', { cx: 180, cy: 66, r: 4, fill: 'none', stroke: '#fff', 'stroke-width': 1.2 })));
+    const box = h('div', { class: 'flow fast-off std-idle' }, el);
+    const sp = { fast: 0, std: 0, tf: 0, ts: 0, of: 0, os: 0, oc: 0 };
+    const f = {
+      el: box,
+      step(dt) {
+        const k = Math.min(1, dt * 2.5);
+        sp.fast += (sp.tf - sp.fast) * k;
+        sp.std += (sp.ts - sp.std) * k;
+        sp.of = (sp.of - sp.fast * dt) % 22;
+        sp.os = (sp.os - sp.std * dt) % 11.1;
+        if (sp.fast > 1) sp.oc = (sp.oc - sp.fast * 2.4 * dt) % 518;
+        fastFlow.setAttribute('stroke-dashoffset', sp.of.toFixed(2));
+        stdFlow.setAttribute('stroke-dashoffset', sp.os.toFixed(2));
+        comet.setAttribute('stroke-dashoffset', sp.oc.toFixed(2));
+      },
+      update({ fastOn, fastLabelText, fastBps, fastText, stdBps, stdText }) {
+        sp.tf = fastOn ? Math.max(laneSpeed(fastBps), 24) : 0;
+        sp.ts = laneSpeed(stdBps) || 12;
+        box.classList.toggle('fast-on', !!fastOn && fastBps > 0);
+        box.classList.toggle('fast-off', !fastOn);
+        box.classList.toggle('std-idle', !(stdBps > 0));
+        fastLabel.textContent = fastLabelText;
+        fastRate.textContent = fastText || '';
+        stdRate.textContent = stdText || '';
+      },
+      pulse() { box.classList.remove('pulse'); void box.getBoundingClientRect(); box.classList.add('pulse'); },
+      start() { flows.add(f); kickFlows(); },
+      stop() { flows.delete(f); },
+    };
+    return f;
+  }
+
+  const headRing = makeRing({ size: 40, stroke: 4, bolt: true });
+  const pillRing = makeRing({ size: 34, stroke: 3.5, bolt: true });
+  $('xferRing').append(headRing.el);
+  $('pillRing').append(pillRing.el);
+  const tabBadge = h('span', { class: 'dot-badge', hidden: true });
+  $('tabTransfer').append(tabBadge);
+  let panelOpen = false;
+  function openPanel() {
+    panelOpen = true;
+    $('uploadPanel').hidden = false;
+    $('xferPill').hidden = true;
+    kickFlows();
+    updateSummary();
+  }
+  function closePanel() {
+    panelOpen = false;
+    $('uploadPanel').hidden = true;
+    updateSummary();
+  }
+  const togglePanel = () => (panelOpen ? closePanel() : openPanel());
+
+  function doneCheck() {
+    return svg('svg', { viewBox: '0 0 24 24', class: 'up-done-ico', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-label': '已完成' },
+      svg('path', { d: 'M5 12.5l4.5 4.5L19 7.5' }));
+  }
+  const dismissBtn = (el) => iconBtn('x', '移除', () => { el.remove(); updateSummary(); }, 'small');
+
+  function buildTaskUi(task) {
+    const { file, dir } = task;
+    task.pct = h('span', { class: 'up-pct' });
+    task.sub = h('div', { class: 'up-sub', text: `${formatSize(file.size)} → ${dir.name}` });
+    task.status = h('div', { class: 'up-status', text: '等待中' });
+    task.actions = h('div', { class: 'up-actions' });
+    task.bar = h('div', { class: 'up-bar-fill' });
+    task.flow = makeFlow();
+    task.legend = h('div', { class: 'up-legend' });
+    task.el = h('div', { class: 'up-item waiting' },
+      h('div', { class: 'up-top' },
+        h('img', { src: iconFor({ type: 1, name: file.name }), alt: '' }),
+        h('div', { class: 'up-info' }, h('div', { class: 'up-name', text: file.name, title: file.name }), task.sub),
+        task.pct, task.actions),
+      task.flow.el, task.legend,
+      h('div', { class: 'up-bar' }, task.bar),
+      task.status);
+  }
+
   function enqueueUploads(fileList, opts = {}) {
     if (!can('write')) return toast('没有上传权限', 'error');
     const files = Array.from(fileList || []).filter((f) => f && f.size >= 0);
     if (!files.length) return;
-    const dir = opts.dir ? { ...opts.dir } : { ...currentDir() };
-    $('uploadPanel').hidden = false;
+    const dir = opts.dir ? { ...opts.dir } : { ...uploadDir() };
     for (const file of files) {
-      const bar = h('div', { class: 'bar' });
-      const status = h('span', { class: 'status', text: '等待中' });
-      const cancel = h('button', { class: 'small ghost', text: '取消' });
-      const actions = h('span', { class: 'actions' }, cancel);
-      const el = h('div', { class: 'upload-item' },
-        h('div', { class: 'row' }, h('span', { class: 'fname', text: file.name, title: file.name }), actions),
-        h('div', { class: 'row muted' }, status, h('span', { text: `${formatSize(file.size)} → ${dir.name}` })),
-        h('div', { class: 'track' }, bar));
-      const task = { file, dir, el, bar, status, actions, fp: opts.fp || null, xhrs: new Set(), cancelled: false, failed: false, done: false };
-      cancel.onclick = () => {
+      const task = { file, dir, fp: opts.fp || null, xhrs: new Set(), cancelled: false, failed: false, done: false, live: null };
+      buildTaskUi(task);
+      const cancel = iconBtn('x', '取消', () => {
         task.cancelled = true;
         for (const x of task.xhrs) x.abort();
         if (task.fp) resumeStore.del(task.fp); // 主动取消 = 放弃已上传的进度
-        if (!task.done) setTask(task, '已取消', 'error');
-        actions.replaceChildren();
-      };
-      $('uploadList').prepend(el);
+        if (!task.done) { setTask(task, '已取消', 'error'); task.el.classList.add('cancelled'); task.pct.textContent = ''; }
+        task.actions.replaceChildren(dismissBtn(task.el));
+        updateSummary();
+      }, 'small');
+      task.actions.append(cancel);
+      $('uploadList').prepend(task.el);
       uploads.queue.push(task);
     }
+    openPanel();
     pumpUploads();
   }
 
@@ -851,14 +1350,13 @@
   function interruptTask(task, err) {
     const rec = task.fp ? resumeStore.get(task.fp) : null;
     const progress = rec ? `，已完成 ${rec.done.length}/${rec.totalPart} 片` : '';
-    task.el.classList.remove('done');
     setTask(task, `已中断：${(err && err.message) || '上传失败'}${progress}`, 'error');
-    if (!rec) return;
-    const resume = h('button', { class: 'small primary', text: '继续' });
+    task.live = null;
+    if (!rec) { task.actions.replaceChildren(dismissBtn(task.el)); return; }
+    const resume = h('button', { class: 'small primary' }, icon('refresh'), '继续');
     resume.onclick = () => {
       Object.assign(task, { cancelled: false, failed: false, done: false, xhrs: new Set() });
-      task.el.classList.remove('error');
-      setTask(task, '等待中');
+      setTask(task, '等待中', 'waiting');
       resume.remove();
       uploads.queue.push(task);
       pumpUploads();
@@ -868,24 +1366,25 @@
 
   // 刷新页面后：列出本机记录的未完成上传，重新选择同一文件即可从断点继续。
   function renderPendingUploads() {
-    document.querySelectorAll('.upload-item.pending').forEach((el) => el.remove());
+    document.querySelectorAll('.up-item.pending').forEach((el) => el.remove());
     const active = new Set();
     for (const t of uploads.queue) if (t.fp) active.add(t.fp);
     const pending = resumeStore.forUser(state.user.id).filter(([fp]) => !active.has(fp) && !uploads.running.has(fp));
-    if (!pending.length) return;
-    $('uploadPanel').hidden = false;
+    if (!pending.length) return updateSummary();
     for (const [fp, rec] of pending) {
-      const pick = h('button', { class: 'small primary', text: '选择文件继续' });
-      const drop = h('button', { class: 'small ghost', text: '放弃' });
-      const bar = h('div', { class: 'bar' });
-      bar.style.width = `${Math.round((rec.done.length / rec.totalPart) * 100)}%`;
-      const el = h('div', { class: 'upload-item pending', 'data-fp': fp },
-        h('div', { class: 'row' }, h('span', { class: 'fname', text: rec.name, title: rec.name }), h('span', { class: 'actions' }, pick, drop)),
-        h('div', { class: 'row muted' },
-          h('span', { text: `未完成：已上传 ${rec.done.length}/${rec.totalPart} 片` }),
-          h('span', { text: `${formatSize(rec.size)} → ${rec.dirName}` })),
-        h('div', { class: 'track' }, bar));
-      drop.onclick = () => { resumeStore.del(fp); el.remove(); updateSummary(); };
+      const pick = h('button', { class: 'small primary' }, icon('upload'), '选择文件继续');
+      const bar = h('div', { class: 'up-bar-fill' });
+      const pct = Math.round((rec.done.length / rec.totalPart) * 100);
+      bar.style.width = `${pct}%`;
+      const el = h('div', { class: 'up-item pending', 'data-fp': fp },
+        h('div', { class: 'up-top' },
+          h('img', { src: iconFor({ type: 1, name: rec.name }), alt: '' }),
+          h('div', { class: 'up-info' }, h('div', { class: 'up-name', text: rec.name, title: rec.name }), h('div', { class: 'up-sub', text: `${formatSize(rec.size)} → ${rec.dirName}` })),
+          h('span', { class: 'up-pct', text: `${pct}%` }),
+          h('div', { class: 'up-actions' }, iconBtn('trash', '放弃', () => { resumeStore.del(fp); el.remove(); updateSummary(); }, 'small'))),
+        h('div', { class: 'up-bar' }, bar),
+        h('div', { class: 'up-status', text: `未完成：已上传 ${rec.done.length}/${rec.totalPart} 片。重新选择同一个文件即可从断点继续。` }),
+        h('div', { class: 'pending-actions' }, pick));
       pick.onclick = () => {
         const input = h('input', { type: 'file', hidden: true });
         input.onchange = async () => {
@@ -902,17 +1401,55 @@
       };
       $('uploadList').append(el);
     }
-    updateSummary();
+    openPanel();
   }
 
-  function setTask(task, text, cls) {
+  function setTask(task, text, phase) {
     task.status.textContent = text;
-    if (cls) task.el.classList.add(cls);
+    if (phase) {
+      task.el.className = `up-item ${phase}`;
+      if (phase === 'uploading') task.flow.start(); else task.flow.stop();
+    }
   }
 
+  // 汇总所有任务：标题、实时总速度、剩余时间、环形总进度、角标和收起后的胶囊。
   function updateSummary() {
     const items = $('uploadList').children.length;
-    $('uploadSummary').textContent = `上传任务（进行中 ${uploads.active}，排队 ${uploads.queue.length}，共 ${items}）`;
+    const tasks = [...uploads.activeTasks, ...uploads.queue.filter((t) => !t.cancelled)];
+    const n = tasks.length;
+    let bytes = 0;
+    let size = 0;
+    let rate = 0;
+    for (const t of tasks) {
+      size += t.file.size;
+      if (t.live) { bytes += t.live.bytes; rate += t.live.rate; }
+    }
+    const pct = size ? bytes / size : 0;
+    const errors = $('uploadList').querySelectorAll('.up-item.error:not(.cancelled), .up-item.pending').length;
+    const finished = $('uploadList').querySelectorAll('.up-item.done').length;
+    let title = '传输列表';
+    let sub = items ? `共 ${items} 项` : '暂无上传任务';
+    if (n) {
+      title = `正在上传 ${n} 项`;
+      sub = rate > 0 ? `${formatRate(rate)} · 剩余 ${formatDuration((size - bytes) / rate)}` : '准备中…';
+    } else if (errors) {
+      title = `${errors} 项未完成`;
+    } else if (finished) {
+      title = '全部上传完成';
+    }
+    $('uploadSummary').textContent = title;
+    $('uploadSub').textContent = sub;
+    headRing.set(n ? pct : finished && !errors ? 1 : 0);
+    headRing.active(n > 0);
+    pillRing.set(pct);
+    $('pillText').textContent = `${Math.min(99, Math.floor(pct * 100))}%${rate > 0 ? ` · ${formatRate(rate)}` : ''}`;
+    $('xferPill').hidden = panelOpen || !n || !state.user;
+    for (const b of [$('transferBadge'), tabBadge]) { b.hidden = !n; b.textContent = String(n); }
+    $('qTransferSub').textContent = n ? `${n} 项上传中${rate > 0 ? ` · ${formatRate(rate)}` : ''}` : items ? `${items} 项记录` : '暂无上传任务';
+    $('uploadClear').hidden = !$('uploadList').querySelector('.up-item.done, .up-item.cancelled');
+    // 全部成功后 6 秒自动收起（有失败或未完成的保持展开）
+    clearTimeout(uploads.closeTimer);
+    if (!n && finished && !errors && panelOpen) uploads.closeTimer = setTimeout(() => { if (!uploads.active && !uploads.queue.length) closePanel(); }, 6000);
   }
 
   function pumpUploads() {
@@ -921,9 +1458,17 @@
       const task = uploads.queue.shift();
       if (task.cancelled) continue;
       uploads.active++;
+      uploads.activeTasks.add(task);
       runUpload(task)
         .catch((e) => { if (!task.cancelled) interruptTask(task, e); })
-        .finally(() => { uploads.active--; if (task.fp) uploads.running.delete(task.fp); pumpUploads(); });
+        .finally(() => {
+          uploads.active--;
+          uploads.activeTasks.delete(task);
+          task.live = null;
+          task.flow.stop();
+          if (task.fp) uploads.running.delete(task.fp);
+          pumpUploads();
+        });
     }
   }
 
@@ -966,7 +1511,7 @@
     task.fp = task.fp || await fileFingerprint(file, dir.id);
     uploads.running.add(task.fp);
     // 直接重新拖入同一文件也算续传：移除对应的「未完成」条目
-    document.querySelectorAll('.upload-item.pending').forEach((el) => { if (el.dataset.fp === task.fp) el.remove(); });
+    document.querySelectorAll('.up-item.pending').forEach((el) => { if (el.dataset.fp === task.fp) el.remove(); });
     let rec = resumeStore.get(task.fp);
     if (!rec) {
       const created = await api('POST', '/api/upload/init', { dir: refOf(dir), fileName: file.name, fileSize: file.size, contentType: file.type || 'application/octet-stream' });
@@ -1019,22 +1564,42 @@
       }
       return { relay: by.relay, worker: by.worker, total: resumedBytes + by.relay + by.worker };
     };
+    // 实时速度：最近约 4 秒内的增量（刚开始时用平均速度），用于显示速度、剩余时间和通道动画。
+    const hist = [];
     const showProgress = () => {
       if (task.cancelled || task.failed || task.done) return;
       const est = estimate();
+      const now = Date.now();
       const pct = Math.min(99, (est.total / file.size) * 100); // 收到全部回执前不显示 100%
-      const secs = (Date.now() - started) / 1000;
+      const secs = (now - started) / 1000;
+      hist.push({ t: now, r: est.relay, w: est.worker });
+      while (hist.length > 2 && now - hist[1].t >= 4000) hist.shift();
+      const h0 = hist[0];
+      const span = (now - h0.t) / 1000;
+      const rRate = span >= 1 ? Math.max(0, (est.relay - h0.r) / span) : est.relay / Math.max(1, secs);
+      const wRate = span >= 1 ? Math.max(0, (est.worker - h0.w) / span) : est.worker / Math.max(1, secs);
+      const rate = rRate + wRate;
+      task.live = { bytes: est.total, size: file.size, rate };
       task.bar.style.width = `${pct.toFixed(1)}%`;
-      if (note) return setTask(task, note);
-      const rate = (b) => `${formatSize(b / secs)}/s`;
-      let text = `上传中 ${pct.toFixed(0)}% · 已完成 ${doneParts}/${total} 片`;
-      if (secs >= 2) text += ` · ${rate(est.relay + est.worker)}`;
-      if (relayUrl && secs >= 2) {
-        if (relayUp(relayUrl)) text += `\n中转 ${chan.relay.parts} 片 ${rate(est.relay)} ＋ Worker ${chan.worker.parts} 片 ${rate(est.worker)}`;
-        else text += `\n${relay.reason || '中转暂停'}，全走 Worker（${chan.worker.parts} 片 ${rate(est.worker)}${chan.relay.parts ? `，此前中转 ${chan.relay.parts} 片` : ''}）`;
-      }
-      setTask(task, text);
+      task.pct.textContent = `${pct.toFixed(0)}%`;
+      task.sub.textContent = `${formatSize(est.total)} / ${formatSize(file.size)}${secs >= 2 && rate > 0 ? ` · ${formatRate(rate)} · 剩余 ${formatDuration((file.size - est.total) / rate)}` : ''}`;
+      const fastOn = !!relayUrl && relayUp(relayUrl);
+      task.flow.update({
+        fastOn,
+        fastLabelText: !relayUrl ? '高速通道 · 未启用' : fastOn ? '高速通道' : '高速通道 · 暂停',
+        fastBps: rRate,
+        fastText: fastOn && secs >= 1 ? `${formatRate(rRate)} · ${chan.relay.parts} 片` : '',
+        stdBps: wRate,
+        stdText: secs >= 1 ? `${formatRate(wRate)} · ${chan.worker.parts} 片` : '',
+      });
+      const legend = [h('span', { class: 'muted', text: `已完成 ${doneParts}/${total} 片` })];
+      if (relayUrl && !fastOn) legend.unshift(h('span', { class: 'lg-off' }, icon('bolt'), `${relay.reason || '高速通道暂停'}，全走标准通道${chan.relay.parts ? `（此前高速 ${chan.relay.parts} 片）` : ''}`));
+      task.legend.replaceChildren(...legend);
+      task.status.textContent = note;
+      updateSummary();
     };
+    setTask(task, '', 'uploading');
+    showProgress();
     const ticker = setInterval(showProgress, 1000);
     const stopped = () => task.cancelled || task.failed;
     const calibrate = (c) => {
@@ -1047,7 +1612,7 @@
         try { localStorage.setItem('wopan.relayRate', String(Math.round(relay.rate))); } catch (_) { /* ignore */ }
         // 中转被限速（如流量用完后服务商限速）：单连接比 Worker 还慢就暂停 10 分钟，全走 Worker。
         if (relay.samples >= 2 && relay.rate < uploads.connRate) {
-          pauseRelay(10 * 60e3, '中转限速（比 Worker 还慢）');
+          pauseRelay(10 * 60e3, '高速通道限速');
           relay.rate = Math.max(relay.rate, uploads.connRate * 2); // 恢复后重新试用
         }
       } else {
@@ -1066,6 +1631,7 @@
       doneParts++;
       chan[mine.ch].parts++;
       chan[mine.ch].bytes += mine.size;
+      task.flow.pulse();
       showProgress();
     };
     const blobOf = (i) => file.slice((i - 1) * init.partSize, Math.min(i * init.partSize, file.size));
@@ -1169,18 +1735,18 @@
         if (doneSet.has(i)) return;            // 别的份先完成，这份被取消
         if (slow && !stopped()) {
           requeue(i);
-          pauseRelay(5 * 60e3, '浏览器到中转太慢');
+          pauseRelay(5 * 60e3, '到高速通道的网络太慢');
           return;
         }
         if (stopped() || e.code === 'aborted') throw e;
         if (e.status && e.status < 500 && e.status !== 429) throw e;
         requeue(i);
-        if (e.code === 'relay_quota') { pauseRelay(6 * 3600e3, '中转本月流量已用完'); return; }
-        if (e.code === 'relay_busy' || e.status === 429) { pauseRelay(60e3, '中转繁忙'); return; }
+        if (e.code === 'relay_quota') { pauseRelay(6 * 3600e3, '本月高速流量已用完'); return; }
+        if (e.code === 'relay_busy' || e.status === 429) { pauseRelay(60e3, '高速通道繁忙'); return; }
         relay.fails = (relay.fails || 0) + 1;
         if (e.status === 0 || e.status === 503 || e.status >= 520 || relay.fails >= 2) {
           relay.fails = 0;
-          relayUnreachable(e.status === 0 || e.status >= 520 ? '中转连不上' : '中转出错');
+          relayUnreachable(e.status === 0 || e.status >= 520 ? '高速通道连不上' : '高速通道出错');
           return;
         }
         await sleep(1000);
@@ -1248,21 +1814,40 @@
     resumeStore.del(task.fp);
     listCache.clear(); // 上传不经过 api()，单独清缓存
     task.done = true;
+    task.live = null;
     task.bar.style.width = '100%';
-    setTask(task, '已完成', 'done');
-    task.actions.replaceChildren();
-    if (currentDir() && currentDir().id === dir.id) {
+    const took = Math.max(0.5, (Date.now() - started) / 1000);
+    task.sub.textContent = `${formatSize(file.size)} → ${dir.name}`;
+    task.pct.replaceChildren(doneCheck());
+    setTask(task, `已完成 · 用时 ${formatDuration(took)} · 平均 ${formatRate((file.size - resumedBytes) / took)}${chan.relay.parts ? ` · 高速 ${chan.relay.parts} 片 + 标准 ${chan.worker.parts} 片` : ''}`, 'done');
+    task.actions.replaceChildren(dismissBtn(task.el));
+    if (view === 'files' && currentDir() && currentDir().id === dir.id) {
       clearTimeout(uploads.reloadTimer);
       uploads.reloadTimer = setTimeout(() => load(state.page), 600);
     }
+    if (chan.relay.parts) { clearTimeout(uploads.trafficTimer); uploads.trafficTimer = setTimeout(() => loadTraffic(true), 2000); }
   }
 
-  $('uploadBtn').onclick = () => $('fileInput').click();
+  const pickFiles = () => $('fileInput').click();
+  for (const id of ['uploadBtn', 'homeUploadBtn', 'qUpload', 'tabUpload']) $(id).onclick = pickFiles;
   $('fileInput').onchange = () => { const files = $('fileInput').files; enqueueUploads(files); $('fileInput').value = ''; };
-  $('uploadClose').onclick = () => { $('uploadPanel').hidden = true; };
+  $('homeMkdirBtn').onclick = () => mkdirIn(state.root);
+  for (const id of ['transferBtn', 'qTransfer', 'tabTransfer']) $(id).onclick = togglePanel;
+  $('uploadClose').onclick = closePanel;
+  $('xferPill').onclick = openPanel;
+  $('uploadClear').onclick = () => {
+    $('uploadList').querySelectorAll('.up-item.done, .up-item.cancelled').forEach((el) => el.remove());
+    updateSummary();
+  };
+  $('qFiles').onclick = () => go('files');
   let dragDepth = 0;
   const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
-  window.addEventListener('dragenter', (e) => { if (!state.user || !can('write') || !hasFiles(e)) return; dragDepth++; $('dropHint').hidden = false; });
+  window.addEventListener('dragenter', (e) => {
+    if (!state.user || !can('write') || !hasFiles(e) || $('appView').hidden) return;
+    dragDepth++;
+    $('dropTarget').textContent = `上传到「${uploadDir().name}」`;
+    $('dropHint').hidden = false;
+  });
   window.addEventListener('dragleave', () => { if (dragDepth > 0 && --dragDepth === 0) $('dropHint').hidden = true; });
   window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
   window.addEventListener('drop', (e) => {
@@ -1270,20 +1855,21 @@
     e.preventDefault();
     dragDepth = 0;
     $('dropHint').hidden = true;
-    if (state.user && !modalStack.length) enqueueUploads(e.dataTransfer.files);
+    if (state.user && !$('appView').hidden && !modalStack.length) enqueueUploads(e.dataTransfer.files);
   });
   document.addEventListener('paste', (e) => {
-    if (!state.user || modalStack.length || !e.clipboardData) return;
+    if (!state.user || $('appView').hidden || modalStack.length || !e.clipboardData) return;
     const files = Array.from(e.clipboardData.files || []);
     if (files.length) { e.preventDefault(); enqueueUploads(files); }
   });
 
-  // ------------------------------------------------------------------ user menu / account / resolve
+  // ------------------------------------------------------------------ user menu / resolve
   $('userBtn').onclick = () => openMenu($('userBtn'), [
-    { label: '修改密码', onClick: changePassword },
-    { label: '退出所有设备', onClick: logoutAll },
+    { head: state.user.username, sub: ROLE_LABEL[state.user.role] || state.user.role },
+    { label: '修改密码', icon: 'lock', onClick: changePassword },
+    { label: '退出所有设备', icon: 'devices', onClick: logoutAll },
     '-',
-    { label: '退出登录', onClick: logout },
+    { label: '退出登录', icon: 'logout', danger: true, onClick: logout },
   ]);
 
   async function logout() {
@@ -1316,27 +1902,13 @@
     });
   }
 
-  $('accountBtn').onclick = async () => {
-    const body = h('div', { class: 'muted', text: '加载中…' });
-    modal({ title: '云盘容量', body });
-    try {
-      const d = await api('GET', '/api/account');
-      const pct = d.totalSize ? Math.min(100, (d.usedSize / d.totalSize) * 100) : 0;
-      const bar = h('div', { class: 'bar' });
-      bar.style.width = `${pct.toFixed(1)}%`;
-      body.replaceWith(h('div', null,
-        h('div', { text: `账号：${d.phone || '-'}` }),
-        h('div', { text: `已用 ${formatSize(d.usedSize)} / 共 ${formatSize(d.totalSize)}（${pct.toFixed(1)}%）` }),
-        h('div', { class: 'track' }, bar),
-        d.vipLevel ? h('div', { class: 'muted', text: `会员等级：${d.vipLevel}${d.expireTime ? `，到期：${d.expireTime}` : ''}` }) : null));
-    } catch (e) { body.textContent = e.message; body.className = 'error-text'; }
-  };
+  $('storageReload').onclick = () => { loadStats(true); toast('已刷新'); };
 
-  $('resolveBtn').onclick = () => {
+  function openResolve() {
     const url = h('textarea', { placeholder: '粘贴沃盘分享链接，例如 https://pan.wo.cn/s/XXXX 提取码：ab12', maxlength: 2048 });
     const code = h('input', { placeholder: '提取码（链接中已包含可不填）', maxlength: 16 });
     const out = h('div');
-    const btn = h('button', { class: 'primary', text: '解析' });
+    const btn = h('button', { class: 'primary' }, icon('link'), '解析');
     btn.onclick = async () => {
       btn.disabled = true;
       out.replaceChildren();
@@ -1347,8 +1919,9 @@
         out.append(h('div', { class: 'error-text', text: e.message }));
       } finally { btn.disabled = false; }
     };
-    modal({ title: '沃盘直链解析', body: [url, h('label', { class: 'field', text: '提取码' }), code, out], foot: [btn] });
-  };
+    modal({ title: '沃盘直链解析', body: [h('label', { class: 'field', text: '分享链接' }), url, h('label', { class: 'field', text: '提取码' }), code, out], foot: [btn] });
+  }
+  for (const id of ['resolveBtn', 'qResolve', 'tabResolve']) $(id).onclick = openResolve;
 
   // ------------------------------------------------------------------ folder ACL
   async function aclDialog(folder) {
@@ -1359,19 +1932,21 @@
     const allowed = new Set(folder.allowed || []);
     const restrict = h('input', { type: 'checkbox', checked: !!folder.restricted });
     const list = h('div', { class: 'check-list' });
-    for (const u of users.filter((x) => x.role !== 'admin')) {
+    const others = users.filter((x) => x.role !== 'admin');
+    for (const u of others) {
       const cb = h('input', { type: 'checkbox', checked: allowed.has(u.id), onchange: (e) => { if (e.target.checked) allowed.add(u.id); else allowed.delete(u.id); } });
-      list.append(h('label', null, cb, `${u.username}（${u.role === 'editor' ? '编辑' : '只读'}）`));
+      list.append(h('label', null, cb, h('span', { class: 'user-cell' }, h('span', { class: `avatar ${avatarClass(u.username)}`, text: u.username.slice(0, 1) }), u.username), h('span', { class: 'muted', text: ROLE_LABEL[u.role] })));
     }
-    const sync = () => { list.hidden = !restrict.checked; };
+    if (!others.length) list.append(h('div', { class: 'muted', text: '还没有非管理员用户' }));
+    const usersBlock = h('div', null, h('div', { class: 'section-title', text: '允许访问的用户' }), list);
+    const sync = () => { usersBlock.hidden = !restrict.checked; };
     restrict.onchange = sync;
     sync();
     body.replaceWith(h('div', null,
-      h('label', { class: 'check-list' }, h('span', null, restrict, ' 限制访问（仅管理员和下列用户可见、可进入）')),
-      h('div', { class: 'section-title', text: '允许访问的用户' }),
-      list,
-      h('div', { class: 'muted', text: '限制后，其他用户在列表中看不到该文件夹，也无法通过任何接口访问其中内容。修改会使所有用户已拿到的访问凭证失效。' })));
-    const foot = h('div', { class: 'modal-foot' }, h('button', { text: '取消', onclick: () => m.close() }), h('button', {
+      h('label', { class: 'switch-row' }, h('span', null, h('b', { text: '限制访问' }), h('small', { text: '仅管理员和下列用户可见、可进入' })), restrict),
+      usersBlock,
+      h('p', { class: 'muted', text: '限制后，其他用户在列表中看不到该文件夹，也无法通过任何接口访问其中内容。修改会使所有用户已拿到的访问凭证失效。' })));
+    m.el.append(h('div', { class: 'modal-foot' }, h('button', { text: '取消', onclick: () => m.close() }), h('button', {
       class: 'primary', text: '保存', onclick: async () => {
         try {
           if (restrict.checked) await api('PUT', '/api/admin/acl', { folder: refOf(folder), name: folder.name, allowed: [...allowed] });
@@ -1381,37 +1956,82 @@
           load(state.page);
         } catch (e) { fail(e); }
       },
-    }));
-    m.el.append(foot);
+    })));
   }
 
-  // ------------------------------------------------------------------ admin panel
-  $('adminBtn').onclick = () => {
-    const tabs = h('div', { class: 'tabs' });
-    const panel = h('div');
-    const m = modal({ title: '管理', body: [tabs, panel], cls: 'wide' });
-    const defs = [
-      ['用户', usersTab],
-      ['文件夹权限', aclTab],
-      ['云盘账号', wopanTab],
-      ['外链', linksTab],
-      ['审计日志', auditTab],
-    ];
-    const show = (i) => {
-      tabs.querySelectorAll('button').forEach((b, j) => b.classList.toggle('active', i === j));
-      panel.replaceChildren(h('div', { class: 'muted', text: '加载中…' }));
-      defs[i][1](panel, m).catch((e) => panel.replaceChildren(h('div', { class: 'error-text', text: e.message })));
-    };
-    defs.forEach(([label], i) => tabs.append(h('button', { class: 'small', text: label, onclick: () => show(i) })));
-    show(0);
-  };
+  // ------------------------------------------------------------------ admin view
+  const avatarClass = (name) => `c${[...String(name)].reduce((s, c) => s + c.charCodeAt(0), 0) % 4}`;
+  const fmtTs = (ts) => (ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }) : '—');
+  const panelCard = (title, sub, actions, ...body) => h('section', { class: 'panel-card' },
+    h('div', { class: 'panel-head' }, h('h3', { text: title }), sub ? h('span', { class: 'muted', text: sub }) : null, h('span', { class: 'spacer' }), ...(actions || [])),
+    ...body);
+  const td = (label, ...kids) => h('td', { 'data-label': label }, ...kids);
 
-  const roleSelect = (value) => h('select', null, ...[['viewer', '只读'], ['editor', '编辑'], ['admin', '管理员']].map(([v, t]) => h('option', { value: v, text: t, selected: v === value })));
+  const ADMIN_TABS = [
+    ['users', '用户', 'users', usersTab],
+    ['acl', '文件夹权限', 'lock', aclTab],
+    ['wopan', '云盘账号', 'phone', wopanTab],
+    ['fast', '高速通道', 'bolt', fastTab],
+    ['links', '外链', 'globe', linksTab],
+    ['audit', '审计日志', 'activity', auditTab],
+  ];
+  let adminTab = 'users';
+  function openAdmin() {
+    if (!can('admin')) return go('home');
+    const tabs = $('adminTabs');
+    tabs.replaceChildren(...ADMIN_TABS.map(([key, label, ico]) => h('button', {
+      class: key === adminTab ? 'active' : '', type: 'button',
+      onclick: () => { adminTab = key; openAdmin(); },
+    }, icon(ico), label)));
+    const panel = $('adminPanel');
+    const def = ADMIN_TABS.find((t) => t[0] === adminTab) || ADMIN_TABS[0];
+    panel.replaceChildren(h('div', { class: 'panel-card' }, h('div', { class: 'loading-rows' }, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }))));
+    def[3](panel).catch((e) => panel.replaceChildren(panelCard('加载失败', '', null, h('div', { class: 'panel-body error-text', text: e.message }))));
+  }
+
+  const roleSelect = (value) => h('select', { 'aria-label': '角色' }, ...[['viewer', '只读'], ['editor', '编辑'], ['admin', '管理员']].map(([v, t]) => h('option', { value: v, text: t, selected: v === value })));
+
+  function createUserDialog(rerender) {
+    const name = h('input', { placeholder: '字母、数字或 ._-', maxlength: 32 });
+    const role = roleSelect('viewer');
+    let root = null;
+    const rootLabel = h('span', { text: '全部文件' });
+    const err = h('div', { class: 'error-text' });
+    const create = h('button', { class: 'primary', text: '创建用户' });
+    const m = modal({
+      title: '新建用户',
+      body: [
+        h('label', { class: 'field', text: '用户名' }), name,
+        h('label', { class: 'field', text: '角色' }), role,
+        h('label', { class: 'field', text: '根目录（用户只能看到此目录及以下内容）' }),
+        h('div', { class: 'copy-row' }, h('div', { class: 'root-cell' }, icon('folder'), rootLabel), h('span', { class: 'spacer' }), h('button', {
+          class: 'small', text: '选择', onclick: async () => {
+            const f = await pickFolder({ title: '选择根目录', okText: '设为根目录' });
+            if (!f) return;
+            root = f.id === '0' ? null : { ...refOf(f), name: f.name };
+            rootLabel.textContent = f.name;
+          },
+        })),
+        err,
+        h('p', { class: 'muted', text: '创建后由服务器生成初始密码，只显示一次。用户首次登录必须改成自己的密码（至少 12 位）。只读：浏览、预览、下载；编辑：另可上传、新建、重命名、移动、复制、删除、分享；管理员：全部权限。' }),
+      ],
+      foot: [h('button', { text: '取消', onclick: () => m.close() }), create],
+    });
+    create.onclick = async () => {
+      create.disabled = true;
+      err.textContent = '';
+      try {
+        const created = await api('POST', '/api/admin/users', { username: name.value.trim(), role: role.value, ...(root ? { root } : {}) });
+        m.close();
+        showOneTimePassword(created.user.username, created.password);
+        rerender();
+      } catch (e) { err.textContent = e.message; } finally { create.disabled = false; }
+    };
+  }
 
   async function usersTab(panel) {
     const { users } = await api('GET', '/api/admin/users');
     const rerender = () => usersTab(panel).catch(fail);
-    const table = h('table', { class: 'grid' }, h('thead', null, h('tr', null, ...['用户名', '角色', '根目录', '状态', '最近登录', '操作'].map((t) => h('th', { text: t })))));
     const tbody = h('tbody');
     for (const u of users) {
       const self = u.id === state.user.id;
@@ -1420,102 +2040,77 @@
       role.onchange = async () => {
         try { await api('PATCH', `/api/admin/users/${u.id}`, { role: role.value }); toast('角色已更新'); } catch (e) { fail(e); role.value = u.role; }
       };
-      const rootBtn = h('button', {
-        class: 'small', text: '更改', onclick: async () => {
-          const f = await pickFolder({ title: `设置 ${u.username} 的根目录`, okText: '设为根目录' });
-          if (!f) return;
-          try {
-            await api('PATCH', `/api/admin/users/${u.id}`, { root: f.id === '0' ? 'all' : { ...refOf(f), name: f.name } });
-            toast('根目录已更新');
-            rerender();
-          } catch (e) { fail(e); }
-        },
-      });
-      const ops = h('div', { class: 'ops' },
-        h('button', {
-          class: 'small', text: '重置密码', onclick: async () => {
-            if (!(await confirmBox(`将为「${u.username}」生成新的初始密码。此密码只显示一次，对方下次登录必须修改。`, { ok: '生成' }))) return;
-            try {
-              const { password } = await api('POST', `/api/admin/users/${u.id}/reset-password`, {});
-              showOneTimePassword(u.username, password);
-              rerender();
-            } catch (e) { fail(e); }
-          },
-        }),
-        u.frozen ? h('button', { class: 'small', text: '解冻', onclick: async () => { try { await api('POST', `/api/admin/users/${u.id}/unfreeze`, {}); toast('已解冻'); rerender(); } catch (e) { fail(e); } } }) : null,
-        h('button', { class: 'small', text: '踢下线', onclick: async () => { try { await api('POST', `/api/admin/users/${u.id}/revoke`, {}); toast('已使该用户所有会话失效'); } catch (e) { fail(e); } } }),
-        self ? null : h('button', { class: 'small', text: u.disabled ? '启用' : '禁用', onclick: async () => { try { await api('PATCH', `/api/admin/users/${u.id}`, { disabled: !u.disabled }); rerender(); } catch (e) { fail(e); } } }),
-        self ? null : h('button', {
-          class: 'small danger', text: '删除', onclick: async () => {
+      const changeRoot = async () => {
+        const f = await pickFolder({ title: `设置 ${u.username} 的根目录`, okText: '设为根目录' });
+        if (!f) return;
+        try {
+          await api('PATCH', `/api/admin/users/${u.id}`, { root: f.id === '0' ? 'all' : { ...refOf(f), name: f.name } });
+          toast('根目录已更新');
+          rerender();
+        } catch (e) { fail(e); }
+      };
+      const resetPw = async () => {
+        if (!(await confirmBox(`将为「${u.username}」生成新的初始密码。此密码只显示一次，对方下次登录必须修改。`, { ok: '生成' }))) return;
+        try {
+          const { password } = await api('POST', `/api/admin/users/${u.id}/reset-password`, {});
+          showOneTimePassword(u.username, password);
+          rerender();
+        } catch (e) { fail(e); }
+      };
+      const more = iconBtn('more', `更多操作：${u.username}`, () => openMenu(more, [
+        { label: '更改根目录', icon: 'folder', onClick: changeRoot },
+        { label: '重置密码', icon: 'lock', onClick: resetPw },
+        u.frozen && { label: '解冻', icon: 'refresh', onClick: async () => { try { await api('POST', `/api/admin/users/${u.id}/unfreeze`, {}); toast('已解冻'); rerender(); } catch (e) { fail(e); } } },
+        { label: '踢下线', icon: 'logout', onClick: async () => { try { await api('POST', `/api/admin/users/${u.id}/revoke`, {}); toast('已使该用户所有会话失效'); } catch (e) { fail(e); } } },
+        !self && { label: u.disabled ? '启用' : '禁用', icon: u.disabled ? 'check' : 'x', onClick: async () => { try { await api('PATCH', `/api/admin/users/${u.id}`, { disabled: !u.disabled }); rerender(); } catch (e) { fail(e); } } },
+        !self && '-',
+        !self && {
+          label: '删除用户', icon: 'trash', danger: true, onClick: async () => {
             if (!(await confirmBox(`确定删除用户「${u.username}」？`, { danger: true, ok: '删除' }))) return;
             try { await api('DELETE', `/api/admin/users/${u.id}`); rerender(); } catch (e) { fail(e); }
           },
-        }));
+        },
+      ]));
+      const pills = [
+        u.frozen ? h('span', { class: 'status-pill warn', text: '已冻结' }) : null,
+        u.disabled ? h('span', { class: 'status-pill bad', text: '已禁用' }) : null,
+        !u.frozen && !u.disabled ? h('span', { class: 'status-pill ok', text: '正常' }) : null,
+      ];
       tbody.append(h('tr', null,
-        h('td', { text: u.username + (self ? '（我）' : '') }),
-        h('td', null, role),
-        h('td', null, h('span', { text: `${u.rootName} ` }), rootBtn),
-        h('td', null,
-          u.frozen ? h('span', { class: 'status-pill bad', text: '已冻结' }) : null,
-          u.disabled ? h('span', { class: 'status-pill bad', text: '已禁用' }) : null,
-          !u.frozen && !u.disabled ? h('span', { class: 'status-pill ok', text: '正常' }) : null,
-        ),
-        h('td', { class: 'muted', text: u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString('zh-CN', { hour12: false }) : '从未' }),
-        h('td', null, ops)));
+        h('td', { class: 'td-main' }, h('div', { class: 'user-cell' }, h('span', { class: `avatar ${avatarClass(u.username)}`, text: u.username.slice(0, 1) }),
+          h('span', { text: u.username }), self ? h('span', { class: 'role-badge', text: '我' }) : null)),
+        td('角色', role),
+        td('根目录', h('span', { class: 'root-cell' }, icon('folder'), u.rootName)),
+        td('状态', h('span', null, ...pills)),
+        td('最近登录', h('span', { class: 'muted', text: u.lastLoginAt ? fmtTs(u.lastLoginAt) : '从未' })),
+        h('td', null, h('div', { class: 'ops' }, h('button', { class: 'small', text: '重置密码', onclick: resetPw }), more))));
     }
-    table.append(tbody);
-
-    const name = h('input', { placeholder: '字母/数字/._-', maxlength: 32 });
-    const role = roleSelect('viewer');
-    let root = null;
-    const rootLabel = h('span', { class: 'muted', text: '全部文件' });
-    const create = h('button', { class: 'primary', text: '创建用户' });
-    create.onclick = async () => {
-      create.disabled = true;
-      try {
-        const created = await api('POST', '/api/admin/users', { username: name.value.trim(), role: role.value, ...(root ? { root } : {}) });
-        name.value = '';
-        showOneTimePassword(created.user.username, created.password);
-        rerender();
-      } catch (e) { fail(e); } finally { create.disabled = false; }
-    };
-    panel.replaceChildren(
-      table,
-      h('div', { class: 'section-title', text: '新建用户' }),
-      h('div', { class: 'form-grid' },
-        h('div', null, h('label', { class: 'field', text: '用户名' }), name),
-        h('div', null, h('label', { class: 'field', text: '角色' }), role),
-        h('div', null, h('label', { class: 'field', text: '根目录' }), h('div', null, rootLabel, ' ', h('button', {
-          class: 'small', text: '选择', onclick: async () => {
-            const f = await pickFolder({ title: '选择根目录', okText: '设为根目录' });
-            if (!f) return;
-            root = f.id === '0' ? null : { ...refOf(f), name: f.name };
-            rootLabel.textContent = f.name;
-          },
-        }))),
-        create),
-      h('div', { class: 'muted', text: '创建后由服务器生成初始密码，只显示一次。用户首次登录必须改成自己的密码（至少 12 位）。只读：浏览/预览/下载；编辑：另可上传、新建、重命名、移动、复制、删除、分享；管理员：全部权限。用户只能看到其根目录及以下内容。' }));
+    const table = h('table', { class: 'grid cards' },
+      h('thead', null, h('tr', null, ...['用户', '角色', '根目录', '状态', '最近登录', ''].map((t) => h('th', { text: t })))), tbody);
+    panel.replaceChildren(panelCard('用户', `共 ${users.length} 人`, [h('button', { class: 'primary small', onclick: () => createUserDialog(rerender) }, icon('plus'), '新建用户')],
+      h('div', { class: 'table-scroll' }, table),
+      h('div', { class: 'panel-note', text: '只读：浏览、预览、下载；编辑：另可上传、新建、重命名、移动、复制、删除、分享；管理员：全部权限。' })));
   }
 
   async function aclTab(panel) {
     const [{ entries }, { users }] = await Promise.all([api('GET', '/api/admin/acl'), api('GET', '/api/admin/users')]);
     const nameOf = new Map(users.map((u) => [u.id, u.username]));
-    const table = h('table', { class: 'grid' }, h('thead', null, h('tr', null, ...['文件夹', 'ID', '允许的用户', '操作'].map((t) => h('th', { text: t })))));
     const tbody = h('tbody');
     for (const e of entries) {
       tbody.append(h('tr', null,
-        h('td', { text: e.name || '-' }),
-        h('td', { class: 'muted', text: e.folderId }),
-        h('td', { text: e.allowed.length ? e.allowed.map((id) => nameOf.get(id) || id).join('、') : '仅管理员' }),
-        h('td', null, h('button', {
+        h('td', { class: 'td-main' }, h('span', { class: 'root-cell' }, icon('folder'), h('b', { text: e.name || '-' }))),
+        td('ID', h('span', { class: 'muted', text: e.folderId })),
+        td('允许的用户', h('span', { text: e.allowed.length ? e.allowed.map((id) => nameOf.get(id) || id).join('、') : '仅管理员' })),
+        h('td', null, h('div', { class: 'ops' }, h('button', {
           class: 'small', text: '解除限制', onclick: async () => {
-            try { await api('DELETE', `/api/admin/acl/${encodeURIComponent(e.folderId)}`); aclTab(panel).catch(fail); load(state.page); } catch (err) { fail(err); }
+            try { await api('DELETE', `/api/admin/acl/${encodeURIComponent(e.folderId)}`); aclTab(panel).catch(fail); listCache.clear(); } catch (err) { fail(err); }
           },
-        }))));
+        })))));
     }
     if (!entries.length) tbody.append(h('tr', null, h('td', { colspan: 4, class: 'empty', text: '没有受限文件夹' })));
-    table.append(tbody);
-    panel.replaceChildren(table, h('div', { class: 'muted', text: '在文件列表中对文件夹点「更多 → 访问权限…」即可设置限制。' }));
+    panel.replaceChildren(panelCard('受限文件夹', `${entries.length} 个`, null,
+      h('div', { class: 'table-scroll' }, h('table', { class: 'grid cards' }, h('thead', null, h('tr', null, ...['文件夹', 'ID', '允许的用户', ''].map((t) => h('th', { text: t })))), tbody)),
+      h('div', { class: 'panel-note', text: '在「全部文件」中对文件夹点「更多 → 访问权限…」即可设置限制。' })));
   }
 
   async function wopanTab(panel) {
@@ -1539,41 +2134,66 @@
         await api('POST', '/api/admin/wopan/login', { phone: phone.value.trim(), code: code.value.trim() });
         toast('云盘登录成功');
         wopanTab(panel).catch(fail);
-        load(0);
+        listCache.clear();
+        loadStats(true);
       } catch (e) { fail(e); } finally { login.disabled = false; }
     };
-    const refresh = h('button', { text: '手动刷新令牌', disabled: !s.canRefresh });
+    const refresh = h('button', { disabled: !s.canRefresh }, icon('refresh'), '手动刷新令牌');
     refresh.onclick = async () => {
       refresh.disabled = true;
       try { await api('POST', '/api/admin/wopan/refresh', {}); toast('令牌已刷新'); wopanTab(panel).catch(fail); } catch (e) { fail(e); refresh.disabled = false; }
     };
-    const src = { env: '环境变量', sms_login: '短信登录', refresh: '自动刷新' }[s.source] || s.source || '-';
+    const src = { env: '环境变量', sms_login: '短信登录', refresh: '自动刷新' }[s.source] || s.source || '—';
     panel.replaceChildren(
-      h('div', null, '状态：', h('span', { class: `status-pill ${s.configured ? 'ok' : 'bad'}`, text: s.configured ? '已登录' : '未登录' })),
-      s.configured ? h('div', { class: 'muted', text: `令牌来源：${src}，更新时间：${s.updatedAt ? new Date(s.updatedAt).toLocaleString('zh-CN', { hour12: false }) : '-'}` }) : null,
-      h('div', { class: 'section-title', text: '短信登录（令牌只保存在服务端，不会返回到浏览器）' }),
-      h('div', { class: 'form-grid' }, h('div', null, h('label', { class: 'field', text: '手机号' }), phone), send, h('div', null, h('label', { class: 'field', text: '验证码' }), code), login),
-      h('div', { class: 'section-title', text: '令牌维护' }),
-      refresh,
-      h('div', { class: 'muted', text: '令牌过期时系统会自动刷新；多人同时访问也只会刷新一次。' }));
+      panelCard('云盘账号', '', [h('span', { class: `status-pill ${s.configured ? 'ok' : 'bad'}`, text: s.configured ? '已登录' : '未登录' })],
+        h('div', { class: 'panel-body' }, h('dl', { class: 'kv' },
+          h('dt', { text: '令牌来源' }), h('dd', { text: s.configured ? src : '—' }),
+          h('dt', { text: '更新时间' }), h('dd', { text: s.configured ? fmtTs(s.updatedAt) : '—' }))),
+        h('div', { class: 'panel-note', text: '令牌过期时系统会自动刷新；多人同时访问也只会刷新一次。' })),
+      panelCard('短信登录', '令牌只保存在服务端，不会返回到浏览器', null,
+        h('div', { class: 'panel-body' }, h('div', { class: 'form-grid' },
+          h('div', null, h('label', { class: 'field', text: '手机号' }), phone), send,
+          h('div', null, h('label', { class: 'field', text: '验证码' }), code), login))),
+      panelCard('令牌维护', '', null, h('div', { class: 'panel-body' }, refresh)));
+  }
+
+  async function fastTab(panel) {
+    await loadTraffic(true);
+    const t = stats.traffic || {};
+    const st = trafficState();
+    const reset = t.resetsAt ? new Date(t.resetsAt) : null;
+    const pills = { ok: 'ok', paused: 'warn', off: 'warn', down: 'bad', empty: 'bad', loading: 'warn' };
+    const rows = [
+      ['状态', h('span', { class: `status-pill ${pills[st.key] || 'warn'}`, text: st.chip || '—' })],
+      ['本月额度', t.quotaBytes ? formatSize(t.quotaBytes) : t.configured && t.available ? '不限量' : '—'],
+      ['本月已用', t.available ? formatSize(t.usedBytes) : '—'],
+      ['剩余高速流量', t.available && t.quotaBytes ? formatSize(t.remainingBytes) : '—'],
+      ['重置时间', reset ? `${reset.getUTCFullYear()} 年 ${reset.getUTCMonth() + 1} 月 ${reset.getUTCDate()} 日（每月 ${t.resetDay} 日）` : '—'],
+      ['本机状态', Date.now() < relay.downUntil ? `${relay.reason || '暂停'}，${formatDuration((relay.downUntil - Date.now()) / 1000)}后重试` : '正常'],
+    ];
+    const resume = h('button', { class: 'small', disabled: Date.now() >= relay.downUntil }, icon('refresh'), '立即恢复本机高速通道');
+    resume.onclick = () => { relay.downUntil = 0; relay.level = 0; relay.reason = ''; saveRelayDown(); toast('本机将重新尝试高速通道'); fastTab(panel).catch(fail); renderTraffic(); };
+    panel.replaceChildren(
+      panelCard('高速通道', '上传中转服务器的月流量', [iconBtn('refresh', '刷新', () => fastTab(panel).catch(fail), 'small')],
+        h('div', { class: 'panel-body' }, h('dl', { class: 'kv' }, ...rows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', null, v)]))),
+        h('div', { class: 'panel-note', text: '高速流量按上传经过中转的进出流量合计。流量用完、中转连不上或被限速时，上传自动全部走标准通道（Worker），无需任何操作；到重置日自动恢复。' })),
+      panelCard('本机', '仅影响当前浏览器', null, h('div', { class: 'panel-body' }, h('div', { class: 'danger-zone' },
+        h('div', null, h('b', { text: '高速通道暂停状态' }), h('small', { text: '高速通道出错后，本机会暂停使用一段时间（逐级延长）。可在这里立即恢复。' })), resume))));
   }
 
   async function linksTab(panel) {
-    const btn = h('button', { class: 'danger', text: '吊销全部文件床链接' });
+    const btn = h('button', { class: 'danger' }, icon('trash'), '吊销全部文件床链接');
     btn.onclick = async () => {
       if (!(await confirmBox('所有已生成的文件床链接将立即失效（新生成的不受影响），确定吗？', { danger: true, ok: '吊销' }))) return;
       try { await api('POST', '/api/admin/links/revoke-all', {}); toast('已吊销全部文件床链接'); } catch (e) { fail(e); }
     };
-    panel.replaceChildren(
-      h('div', { class: 'muted', text: '文件床链接经过签名，可设置有效期；创建者被禁用、删除或失去分享权限时，其链接自动失效。' }),
-      h('div', { class: 'section-title', text: '紧急处置' }),
-      btn);
+    panel.replaceChildren(panelCard('外链', '', null,
+      h('div', { class: 'panel-body' }, h('div', { class: 'danger-zone' },
+        h('div', null, h('b', { text: '紧急处置' }), h('small', { text: '文件床链接经过签名，可设置有效期；创建者被禁用、删除或失去分享权限时，其链接自动失效。' })), btn))));
   }
 
   async function auditTab(panel) {
-    const table = h('table', { class: 'grid' }, h('thead', null, h('tr', null, ...['时间', '用户', '操作', '对象', 'IP', '结果'].map((t) => h('th', { text: t })))));
     const tbody = h('tbody');
-    table.append(tbody);
     let before = 0;
     const more = h('button', { class: 'small', text: '加载更多' });
     const loadMore = async () => {
@@ -1582,22 +2202,24 @@
         const { entries } = await api('GET', `/api/admin/audit?limit=100${before ? `&before=${before}` : ''}`);
         for (const e of entries) {
           tbody.append(h('tr', null,
-            h('td', { class: 'muted', text: new Date(e.ts).toLocaleString('zh-CN', { hour12: false }) }),
-            h('td', { text: e.username || '-' }),
-            h('td', { text: e.action }),
-            h('td', { text: e.target + (e.detail ? ` (${e.detail})` : ''), title: e.target }),
-            h('td', { class: 'muted', text: e.ip }),
-            h('td', null, h('span', { class: `status-pill ${e.ok ? 'ok' : 'bad'}`, text: e.ok ? '成功' : '失败' }))));
+            h('td', { class: 'td-main' }, h('b', { text: e.action }), h('span', { class: `status-pill ${e.ok ? 'ok' : 'bad'}`, text: e.ok ? '成功' : '失败' })),
+            td('时间', h('span', { class: 'muted', text: fmtTs(e.ts) })),
+            td('用户', h('span', { text: e.username || '-' })),
+            td('对象', h('span', { text: e.target + (e.detail ? ` (${e.detail})` : ''), title: e.target })),
+            td('IP', h('span', { class: 'muted', text: e.ip }))));
           before = e.id;
         }
+        if (!tbody.children.length) tbody.append(h('tr', null, h('td', { colspan: 5, class: 'empty', text: '暂无记录' })));
         more.hidden = entries.length < 100;
       } catch (e) { fail(e); } finally { more.disabled = false; }
     };
     more.onclick = loadMore;
-    panel.replaceChildren(table, more);
+    const table = h('table', { class: 'grid cards audit' }, h('thead', null, h('tr', null, ...['操作', '时间', '用户', '对象', 'IP'].map((t) => h('th', { text: t })))), tbody);
+    panel.replaceChildren(panelCard('审计日志', '最近的登录、上传、分享和管理操作', null, h('div', { class: 'table-scroll' }, table), h('div', { class: 'panel-body' }, more)));
     await loadMore();
   }
 
   // ------------------------------------------------------------------ start
+  hydrateIcons();
   boot();
 })();

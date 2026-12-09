@@ -14,8 +14,9 @@ import { startHarness } from "./harness.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SECRET = "relay-secret-0123456789abcdef0123456789";
-const cfg: any = { workerUrl: "", secret: SECRET, origins: new Set<string>(), rateBytes: 40 * 125000, maxActive: 4, maxPerUser: 3, maxQueue: 8, queueWaitMs: 15000, idleMs: 60000 };
+const cfg: any = { workerUrl: "", secret: SECRET, origins: new Set<string>(), rateBytes: 40 * 125000, maxActive: 4, maxPerUser: 3, maxQueue: 8, queueWaitMs: 15000, idleMs: 60000, monthlyBytes: 2089e9, resetDay: 9 };
 const relay = createRelay(cfg);
+relay.usage.add(6.62e9); // 首页「剩余高速流量」演示用
 await new Promise<void>((r) => relay.server.listen(0, "127.0.0.1", () => r()));
 const relayUrl = `http://127.0.0.1:${(relay.server.address() as AddressInfo).port}`;
 

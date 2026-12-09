@@ -5,6 +5,7 @@ import { Router } from "./router";
 import { registerAdminRoutes } from "./routes/admin";
 import { registerAuthRoutes } from "./routes/auth";
 import { registerFileRoutes } from "./routes/files";
+import { registerOverviewRoutes } from "./routes/overview";
 import { registerShareRoutes } from "./routes/share";
 import { registerTransferRoutes } from "./routes/transfer";
 
@@ -15,6 +16,7 @@ registerAuthRoutes(router);
 registerFileRoutes(router);
 registerTransferRoutes(router);
 registerShareRoutes(router);
+registerOverviewRoutes(router);
 registerAdminRoutes(router);
 
 /** Lets the page talk to the upload relay (if configured) without putting its address in the repo. */

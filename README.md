@@ -1,6 +1,6 @@
 ﻿# wopan-worker
 
-基于 `OpenListTeam/wopan-sdk-go` 协议移植的 Cloudflare Workers 版联通云盘（沃盘）文件服务，自带中文 Web 界面。
+基于 `OpenListTeam/wopan-sdk-go` 协议移植的 Cloudflare Workers 版联通云盘（沃盘）文件服务，自带中文 Web 界面「猪云」（首页、文件管理、双通道上传、管理后台）。
 支持多用户同时浏览、上传、下载，按角色和文件夹控制权限，并带完整的安全测试。
 
 ## 架构
@@ -120,6 +120,7 @@ npm run deploy                            # 先 typecheck + 测试，再 wrangle
 | GET | `/b/<token>[?mode=proxy\|download]` | 签名 | 文件床 |
 | POST | `/api/resolve` | read | 解析沃盘分享链接（每人每分钟 20 次） |
 | GET | `/api/account` | read | 云盘容量 |
+| GET | `/api/traffic` | read | 剩余高速流量（上传中转的月流量额度与已用量；未配置中转时 `configured: false`） |
 | * | `/api/admin/users[/:id[/revoke]]` · `/api/admin/acl[/:folderId]` · `/api/admin/wopan[/sms\|/login\|/refresh]` · `/api/admin/audit` · `/api/admin/links/revoke-all` | admin | 管理 |
 
 ## 已知限制

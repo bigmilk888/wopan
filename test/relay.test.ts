@@ -82,6 +82,20 @@ describe("上传中转", () => {
     assert.ok(other.includes("connect-src 'self';"));
   });
 
+  it("首页高速流量：/api/traffic 需要登录，经 Worker 读取中转用量，不泄露中转密钥", async () => {
+    assert.equal((await new Client(h.base).get("/api/traffic")).status, 401);
+    const res = await admin.get("/api/traffic");
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    assert.ok(!text.includes(SECRET));
+    const t = JSON.parse(text);
+    assert.equal(t.configured, true);
+    assert.equal(t.available, true);
+    assert.equal(t.quotaBytes, 0); // 测试中转未设上限
+    assert.equal(typeof t.usedBytes, "number");
+    assert.match(t.resetsAt, /^\d{4}-\d{2}-01T00:00:00\.000Z$/);
+  });
+
   it("upload/init 返回中转地址", async () => {
     const s = await init(admin, "probe.bin", 10);
     assert.equal(s.relay, main.url);

@@ -2,112 +2,255 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
-  <title>盼云</title>
+  <meta name="theme-color" content="#ffffff">
+  <title>猪云</title>
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
-<header class="top">
-  <div class="brand">
-    <img src="/logo.svg" alt="">
-    <h1>盼云</h1>
-  </div>
-  <div class="top-actions" id="topActions" hidden>
-    <button id="resolveBtn" class="ghost">直链解析</button>
-    <button id="accountBtn" class="ghost hide-mobile">容量</button>
-    <button id="adminBtn" hidden>管理</button>
-    <button id="userBtn" class="user-chip"><span id="userName"></span><span id="userRole" class="role-badge"></span></button>
-  </div>
-</header>
 
-<div id="loginView" class="login-wrap" hidden>
-  <div class="card login-card">
-    <h2>登录盼云</h2>
-    <div class="muted">使用管理员分配的账号登录</div>
-    <form id="loginForm" autocomplete="on">
-      <label class="field" for="loginUser">用户名</label>
-      <input id="loginUser" name="username" autocomplete="username" required maxlength="64">
-      <label class="field" for="loginPass">密码</label>
-      <input id="loginPass" name="password" type="password" autocomplete="current-password" required maxlength="256">
-      <div id="loginError" class="error-text" role="alert"></div>
-      <button class="primary" type="submit" id="loginSubmit">登录</button>
-    </form>
-  </div>
+<!-- ============================== 登录 ============================== -->
+<div id="loginView" class="auth" hidden>
+  <section class="auth-hero" aria-hidden="true">
+    <div class="auth-hero-inner">
+      <div class="brand brand-light"><img src="/logo.svg" alt=""><span>猪云</span></div>
+      <h2>你的私有云盘<br>双通道极速上传</h2>
+      <ul class="hero-points">
+        <li><i data-icon="bolt"></i>高速通道与标准通道并行传输</li>
+        <li><i data-icon="shield"></i>账号权限隔离，链接签名可吊销</li>
+        <li><i data-icon="refresh"></i>断点续传，断网恢复后自动继续</li>
+      </ul>
+    </div>
+    <div class="hero-orbit"><span></span><span></span><span></span></div>
+  </section>
+  <section class="auth-main">
+    <div class="auth-card">
+      <div class="brand auth-mobile-brand"><img src="/logo.svg" alt=""><span>猪云</span></div>
+      <h1>登录</h1>
+      <p class="muted">使用管理员分配的账号登录</p>
+      <form id="loginForm" autocomplete="on">
+        <label class="field" for="loginUser">用户名</label>
+        <input id="loginUser" name="username" autocomplete="username" required maxlength="64">
+        <label class="field" for="loginPass">密码</label>
+        <input id="loginPass" name="password" type="password" autocomplete="current-password" required maxlength="256">
+        <div id="loginError" class="error-text" role="alert"></div>
+        <button class="primary block" type="submit" id="loginSubmit">登录</button>
+      </form>
+    </div>
+  </section>
 </div>
 
-<div id="passwordView" class="login-wrap" hidden>
-  <div class="card login-card">
-    <h2>设置新密码</h2>
-    <div class="muted">这是初始密码或管理员重置的密码。请设置至少 12 位的新密码，且不能与当前密码相同。</div>
-    <form id="passwordForm" autocomplete="off">
-      <label class="field" for="oldPass">当前密码</label>
-      <input id="oldPass" name="oldPassword" type="password" autocomplete="current-password" required maxlength="256">
-      <label class="field" for="newPass">新密码</label>
-      <input id="newPass" name="newPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="256">
-      <label class="field" for="newPass2">确认新密码</label>
-      <input id="newPass2" type="password" autocomplete="new-password" required minlength="12" maxlength="256">
-      <div id="passwordError" class="error-text" role="alert"></div>
-      <button class="primary" type="submit" id="passwordSubmit">保存并继续</button>
-      <button class="ghost" type="button" id="passwordLogout">退出登录</button>
-    </form>
-  </div>
+<div id="passwordView" class="auth auth-single" hidden>
+  <section class="auth-main">
+    <div class="auth-card">
+      <div class="brand"><img src="/logo.svg" alt=""><span>猪云</span></div>
+      <h1>设置新密码</h1>
+      <p class="muted">这是初始密码或管理员重置的密码。请设置至少 12 位的新密码，且不能与当前密码相同。</p>
+      <form id="passwordForm" autocomplete="off">
+        <label class="field" for="oldPass">当前密码</label>
+        <input id="oldPass" name="oldPassword" type="password" autocomplete="current-password" required maxlength="256">
+        <label class="field" for="newPass">新密码</label>
+        <input id="newPass" name="newPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="256">
+        <label class="field" for="newPass2">确认新密码</label>
+        <input id="newPass2" type="password" autocomplete="new-password" required minlength="12" maxlength="256">
+        <div id="passwordError" class="error-text" role="alert"></div>
+        <button class="primary block" type="submit" id="passwordSubmit">保存并继续</button>
+        <button class="ghost block" type="button" id="passwordLogout">退出登录</button>
+      </form>
+    </div>
+  </section>
 </div>
 
-<main id="appView" hidden>
-  <div class="list-head">
-    <div class="toolbar">
-      <nav class="crumbs" id="crumbs" aria-label="路径"></nav>
-      <span class="spacer"></span>
-      <button id="backBtn">返回上级</button>
-      <button id="reloadBtn">刷新</button>
-      <button id="mkdirBtn" data-perm="write">新建文件夹</button>
-      <button id="uploadBtn" class="primary" data-perm="write" title="也可拖放文件到页面或 Ctrl+V 粘贴上传">上传</button>
-      <input id="fileInput" type="file" multiple hidden>
+<!-- ============================== 应用 ============================== -->
+<div id="appView" class="shell" hidden>
+  <aside class="side">
+    <div class="brand"><img src="/logo.svg" alt=""><span>猪云</span></div>
+    <nav class="nav" aria-label="主导航">
+      <a class="nav-item" href="#/home" data-view="home"><i data-icon="home"></i><span>首页</span></a>
+      <a class="nav-item" href="#/files" data-view="files"><i data-icon="folder"></i><span>全部文件</span></a>
+      <button class="nav-item" type="button" id="resolveBtn"><i data-icon="link"></i><span>直链解析</span></button>
+      <a class="nav-item" href="#/admin" data-view="admin" id="navAdmin" hidden><i data-icon="shield"></i><span>管理后台</span></a>
+    </nav>
+    <div class="side-foot">
+      <a class="side-meter" href="#/home" id="sideStorage">
+        <div class="side-meter-head"><span><i data-icon="database"></i>云盘容量</span><b id="sideStorageText">—</b></div>
+        <div class="meter"><div class="meter-fill" id="sideStorageBar"></div></div>
+        <div class="side-meter-foot" id="sideStorageFoot"></div>
+      </a>
+      <a class="side-meter fast" href="#/home" id="sideTraffic" hidden>
+        <div class="side-meter-head"><span><i data-icon="bolt"></i>高速流量</span><b id="sideTrafficText">—</b></div>
+        <div class="meter"><div class="meter-fill" id="sideTrafficBar"></div></div>
+        <div class="side-meter-foot" id="sideTrafficFoot"></div>
+      </a>
     </div>
-    <div class="bulk-bar" id="bulkBar" hidden>
-      <span id="bulkCount" class="muted"></span>
-      <button class="small" id="bulkDownload">打包下载</button>
-      <button class="small" id="bulkShare" data-perm="share">分享</button>
-      <button class="small" id="bulkMove" data-perm="write">移动</button>
-      <button class="small" id="bulkCopy" data-perm="write">复制</button>
-      <button class="small danger" id="bulkDelete" data-perm="write">删除</button>
-      <button class="small ghost" id="bulkClear">取消选择</button>
-    </div>
-  </div>
-  <div class="table-wrap">
-    <table class="files">
-      <thead>
-        <tr>
-          <th class="col-check"><input type="checkbox" id="checkAll" aria-label="全选"></th>
-          <th>名称</th>
-          <th class="col-size hide-mobile">大小</th>
-          <th class="col-time hide-mobile">时间</th>
-          <th class="col-ops"></th>
-        </tr>
-      </thead>
-      <tbody id="rows"></tbody>
-    </table>
-    <div class="pager">
-      <span class="muted" id="pageInfo"></span>
-      <button class="small" id="pagePrev">上一页</button>
-      <button class="small" id="pageNext">下一页</button>
-      <select id="pageSize" aria-label="每页数量">
-        <option value="50">50 / 页</option>
-        <option value="100">100 / 页</option>
-        <option value="200">200 / 页</option>
-      </select>
-    </div>
-  </div>
-</main>
+  </aside>
 
-<div id="uploadPanel" class="upload-panel" hidden>
-  <div class="head"><span id="uploadSummary">上传任务</span><button class="small ghost" id="uploadClose">收起</button></div>
-  <div id="uploadList"></div>
+  <div class="main">
+    <header class="topbar">
+      <div class="brand topbar-brand"><img src="/logo.svg" alt=""><span>猪云</span></div>
+      <h1 class="topbar-title" id="pageTitle">首页</h1>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="transferBtn" type="button" title="传输列表" aria-label="传输列表"><i data-icon="transfer"></i><span class="dot-badge" id="transferBadge" hidden></span></button>
+        <button class="user-btn" id="userBtn" type="button" aria-haspopup="menu">
+          <span class="avatar" id="userAvatar"></span>
+          <span class="user-meta"><span id="userName"></span><span id="userRole" class="role-badge"></span></span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 首页 -->
+    <section id="homeView" class="view" hidden>
+      <div class="hello">
+        <div>
+          <h2 id="helloText">你好</h2>
+          <p class="muted" id="helloSub"></p>
+        </div>
+        <div class="hello-actions">
+          <button class="primary" id="homeUploadBtn" data-perm="write"><i data-icon="upload"></i>上传文件</button>
+          <button id="homeMkdirBtn" data-perm="write"><i data-icon="folderPlus"></i>新建文件夹</button>
+        </div>
+      </div>
+
+      <div class="stat-grid">
+        <article class="stat-card" id="storageCard">
+          <div class="stat-head">
+            <span class="stat-icon"><i data-icon="database"></i></span>
+            <span class="stat-title">云盘容量</span>
+            <button class="icon-btn small" id="storageReload" title="刷新" aria-label="刷新容量"><i data-icon="refresh"></i></button>
+          </div>
+          <div class="storage-body">
+            <div class="ring" id="storageRing"></div>
+            <div class="storage-nums">
+              <div class="big"><span id="storageUsed">—</span><small id="storageTotal"></small></div>
+              <div class="muted" id="storageFree"></div>
+              <div class="seg-bar" id="storageSeg"></div>
+              <div class="legend" id="storageLegend"></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="stat-card fast-card" id="trafficCard">
+          <div class="fast-glow" aria-hidden="true"></div>
+          <div class="stat-head">
+            <span class="stat-icon bolt-icon"><i data-icon="bolt"></i></span>
+            <span class="stat-title">剩余高速流量</span>
+            <span class="chip" id="trafficChip"></span>
+          </div>
+          <div class="fast-body">
+            <div class="big"><span id="trafficLeft">—</span><small id="trafficQuota"></small></div>
+            <div class="fast-meter"><div class="fast-meter-fill" id="trafficBar"></div></div>
+            <div class="fast-meta">
+              <span id="trafficUsed"></span>
+              <span id="trafficReset"></span>
+            </div>
+            <p class="fast-note" id="trafficNote">上传时自动启用高速通道，与标准通道并行传输。</p>
+          </div>
+        </article>
+      </div>
+
+      <div class="quick-grid">
+        <button class="quick" id="qUpload" data-perm="write"><span class="q-ico blue"><i data-icon="upload"></i></span><span><b>上传文件</b><small>拖放或 Ctrl+V 粘贴</small></span></button>
+        <button class="quick" id="qFiles"><span class="q-ico amber"><i data-icon="folder"></i></span><span><b>全部文件</b><small>浏览和管理文件</small></span></button>
+        <button class="quick" id="qResolve"><span class="q-ico violet"><i data-icon="link"></i></span><span><b>直链解析</b><small>解析沃盘分享链接</small></span></button>
+        <button class="quick" id="qTransfer"><span class="q-ico teal"><i data-icon="transfer"></i></span><span><b>传输列表</b><small id="qTransferSub">暂无上传任务</small></span></button>
+      </div>
+
+      <div class="section-head">
+        <h3>我的文件夹</h3>
+        <a href="#/files" class="link-btn">查看全部<i data-icon="chevronRight"></i></a>
+      </div>
+      <div class="folder-grid" id="homeFolders"></div>
+    </section>
+
+    <!-- 文件 -->
+    <section id="filesView" class="view" hidden>
+      <div class="files-card">
+        <div class="files-bar">
+          <div class="toolbar" id="toolbar">
+            <button class="icon-btn" id="backBtn" title="返回上级" aria-label="返回上级"><i data-icon="back"></i></button>
+            <nav class="crumbs" id="crumbs" aria-label="路径"></nav>
+            <span class="spacer"></span>
+            <div class="seg" role="group" aria-label="视图">
+              <button class="icon-btn" id="viewList" title="列表" aria-label="列表视图"><i data-icon="list"></i></button>
+              <button class="icon-btn" id="viewGrid" title="网格" aria-label="网格视图"><i data-icon="grid"></i></button>
+            </div>
+            <button class="icon-btn" id="reloadBtn" title="刷新" aria-label="刷新"><i data-icon="refresh"></i></button>
+            <button id="mkdirBtn" data-perm="write"><i data-icon="folderPlus"></i><span>新建文件夹</span></button>
+            <button id="uploadBtn" class="primary" data-perm="write" title="也可拖放文件到页面或 Ctrl+V 粘贴上传"><i data-icon="upload"></i><span>上传</span></button>
+          </div>
+          <div class="bulk-bar" id="bulkBar" hidden>
+            <button class="icon-btn" id="bulkClear" title="取消选择" aria-label="取消选择"><i data-icon="x"></i></button>
+            <span id="bulkCount" class="bulk-count"></span>
+            <span class="spacer"></span>
+            <button class="small" id="bulkDownload"><i data-icon="download"></i><span>下载</span></button>
+            <button class="small" id="bulkShare" data-perm="share"><i data-icon="share"></i><span>分享</span></button>
+            <button class="small" id="bulkMove" data-perm="write"><i data-icon="move"></i><span>移动</span></button>
+            <button class="small" id="bulkCopy" data-perm="write"><i data-icon="copy"></i><span>复制</span></button>
+            <button class="small danger" id="bulkDelete" data-perm="write"><i data-icon="trash"></i><span>删除</span></button>
+          </div>
+        </div>
+        <div class="list-head-row" id="listHead">
+          <label class="col-check"><input type="checkbox" id="checkAll" aria-label="全选"></label>
+          <span class="col-name">名称</span>
+          <span class="col-size">大小</span>
+          <span class="col-time">修改时间</span>
+          <span class="col-ops"></span>
+        </div>
+        <div id="rows" class="rows"></div>
+        <div class="pager">
+          <span class="muted" id="pageInfo"></span>
+          <span class="spacer"></span>
+          <button class="small" id="pagePrev">上一页</button>
+          <button class="small" id="pageNext">下一页</button>
+          <select id="pageSize" aria-label="每页数量">
+            <option value="50">50 / 页</option>
+            <option value="100">100 / 页</option>
+            <option value="200">200 / 页</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <!-- 管理 -->
+    <section id="adminView" class="view" hidden>
+      <div class="admin-head">
+        <h2>管理后台</h2>
+        <p class="muted">用户、权限、云盘账号与高速通道</p>
+      </div>
+      <nav class="admin-tabs" id="adminTabs" aria-label="管理分类"></nav>
+      <div class="admin-panel" id="adminPanel"></div>
+    </section>
+  </div>
+
+  <nav class="tabbar" aria-label="底部导航">
+    <a href="#/home" data-view="home"><i data-icon="home"></i><span>首页</span></a>
+    <a href="#/files" data-view="files"><i data-icon="folder"></i><span>文件</span></a>
+    <button type="button" id="tabUpload" class="tab-upload" data-perm="write" aria-label="上传"><i data-icon="upload"></i></button>
+    <button type="button" id="tabTransfer"><i data-icon="transfer"></i><span>传输</span></button>
+    <a href="#/admin" data-view="admin" id="tabAdmin" hidden><i data-icon="shield"></i><span>管理</span></a>
+    <button type="button" id="tabResolve" class="tab-resolve"><i data-icon="link"></i><span>解析</span></button>
+  </nav>
 </div>
-<div id="dropHint" class="drop-hint" hidden>松开鼠标上传到当前目录</div>
+
+<!-- ============================== 传输列表 ============================== -->
+<div id="uploadPanel" class="xfer" hidden>
+  <div class="xfer-head">
+    <div class="xfer-ring" id="xferRing"></div>
+    <div class="xfer-title">
+      <b id="uploadSummary">传输列表</b>
+      <small id="uploadSub" class="muted"></small>
+    </div>
+    <button class="icon-btn small" id="uploadClear" title="清除已完成" aria-label="清除已完成"><i data-icon="trash"></i></button>
+    <button class="icon-btn small" id="uploadClose" title="收起" aria-label="收起"><i data-icon="chevronDown"></i></button>
+  </div>
+  <div id="uploadList" class="xfer-list"></div>
+</div>
+<button id="xferPill" class="xfer-pill" hidden aria-label="展开传输列表"><span class="pill-ring" id="pillRing"></span><span id="pillText"></span></button>
+<div id="dropHint" class="drop-hint" hidden><div class="drop-box"><i data-icon="upload"></i><b>松开即可上传</b><small id="dropTarget"></small></div></div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
+<input id="fileInput" type="file" multiple hidden>
 </body>
 </html>
