@@ -56,6 +56,10 @@ export class MockWopan {
   zoneDelayMs = 0;
   /** Simulated upstream speed (bytes/s) for parts sent by the Worker (boundary ----WopanWorker); 0 = instant. */
   workerUploadRate = 0;
+  /** 接下来这么多次云盘调用即使令牌有效也返回 9999（真实沃盘繁忙时也会偶发 9999）。 */
+  spurious9999 = 0;
+  /** 刷新令牌接口一律拒绝（真实环境见过 8005「登录失败！」）。 */
+  refreshRejects = false;
   private seq = 1000;
 
   constructor(initialAccess = newToken("acc"), initialRefresh = newToken("ref")) {
@@ -141,6 +145,7 @@ export class MockWopan {
       this.count(key);
       const token = String(req.headers["accesstoken"] || "");
       if (!this.state.accessToken || token !== this.state.accessToken) return this.rspFail(res, "9999", "token expired");
+      if (this.spurious9999 > 0) { this.spurious9999--; return this.rspFail(res, "9999", "系统繁忙"); }
       const aes = body.secretType === "clientSecret" ? CLIENT_SECRET : token.slice(0, 16);
       const p = dec(aes, body.param);
       return this.woHome(res, key, p, aes);
@@ -154,6 +159,7 @@ export class MockWopan {
       const p = dec(isLogin ? LOGIN_CLIENT_SECRET : CLIENT_SECRET, body.param);
       if (key === "AppRefreshToken") {
         await new Promise((r) => setTimeout(r, this.refreshDelayMs));
+        if (this.refreshRejects) { this.state.failedRefreshCalls++; return this.rspFail(res, "8005", "登录失败！"); }
         if (p.refreshToken !== this.state.refreshToken) {
           this.state.failedRefreshCalls++;
           return this.rspFail(res, "1001", "invalid refresh token");

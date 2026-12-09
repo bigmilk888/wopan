@@ -101,14 +101,36 @@ function remember(cache: Map<string, string>, key: string, value: string): void 
 export class WopanClient {
   constructor(private readonly config: WopanConfig, private readonly tokens: TokenSource) {}
 
-  /** Runs `fn` with an access token, refreshing once on expiry. */
+  /**
+   * Runs `fn` with an access token, refreshing once on expiry.
+   * 沃盘的 9999 既表示令牌过期，繁忙时也会偶发返回：先用同一个令牌稍后重试一次，仍是 9999 才刷新。
+   * 刷新失败（如 8005）不等于令牌失效：再用原令牌试一次，能用就照常返回，避免误报「请重新登录」。
+   */
   private async withToken<T>(fn: (token: string) => Promise<T>): Promise<T> {
     const token = await this.tokens.get();
+    const stillExpired = async (): Promise<{ value: T } | null> => {
+      try {
+        return { value: await fn(token) };
+      } catch (error) {
+        if (error instanceof WopanTokenExpired) return null;
+        throw error;
+      }
+    };
     try {
       return await fn(token);
     } catch (error) {
       if (!(error instanceof WopanTokenExpired)) throw error;
-      const fresh = await this.tokens.refresh(token);
+      await new Promise((r) => setTimeout(r, 300));
+      const second = await stillExpired();
+      if (second) return second.value;
+      let fresh: string;
+      try {
+        fresh = await this.tokens.refresh(token);
+      } catch (refreshError) {
+        const third = await stillExpired();
+        if (third) return third.value;
+        throw refreshError;
+      }
       try {
         return await fn(fresh);
       } catch (retryError) {
