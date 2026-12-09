@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 // @ts-ignore -- plain ESM module without types
-import { Usage, createRelay, fetchPanelUsage, parsePanelBw, readNicBytes } from "../relay/server.mjs";
+import { Usage, createRelay, fetchPanelUsage, loadConfig, parsePanelBw, readNicBytes } from "../relay/server.mjs";
 import { ADMIN, Client, body, startHarness, type Harness } from "./harness.ts";
 
 const SECRET = "relay-secret-0123456789abcdef0123456789";
@@ -333,5 +333,33 @@ describe("中转限速与繁忙", () => {
     assert.equal(j.usedBytes, 8300);
     assert.equal(j.source, "panel+nic");
     assert.ok(j.panelSyncedAt);
+  });
+
+  it("服务商 API：额度 = 服务商总量 − 50 GiB 余量，重启后沿用；key/hash 只从 systemd 加密凭据读取，环境变量里的不认", () => {
+    const GiB = 1024 ** 3;
+    const dir = mkdtempSync(join(tmpdir(), "wopan-reserve-"));
+    const cfg = { monthlyBytes: 2089e9, resetDay: 1, usageFile: join(dir, "u.json"), usageSource: "app", panelEnabled: true, panelReserveBytes: 50 * GiB };
+    let u = new Usage(cfg);
+    u.syncPanel({ total: 2000 * GiB, used: 10 * GiB });
+    let j = u.toJSON();
+    assert.equal(j.quotaBytes, 1950 * GiB); // 1.95 TB 的套餐显示为 1.9 TB
+    assert.equal(j.quotaBytes - j.usedBytes, 1940 * GiB);
+    u.save();
+    u = new Usage(cfg); // 重启后、首次同步前也用服务商总量算额度
+    assert.equal(u.toJSON().quotaBytes, 1950 * GiB);
+    u.syncPanel({ total: 2000 * GiB, used: 1951 * GiB });
+    assert.equal(u.exceeded(), true); // 进入 50 GiB 余量就算用完
+
+    const creds = mkdtempSync(join(tmpdir(), "wopan-creds-"));
+    writeFileSync(join(creds, "panel-api-key"), "cred-key\n");
+    writeFileSync(join(creds, "panel-api-hash"), "cred-hash");
+    const base = { WORKER_URL: "https://w.example.com", RELAY_SECRET: "x".repeat(40), ALLOWED_ORIGINS: "https://w.example.com", RELAY_PANEL_API_URL: "https://panel.example.com/api/client/command.php" };
+    const c1 = loadConfig({ ...base, CREDENTIALS_DIRECTORY: creds, RELAY_PANEL_API_KEY: "env-key" });
+    assert.equal(c1.panelKey, "cred-key");
+    assert.equal(c1.panelHash, "cred-hash");
+    assert.equal(c1.panelReserveBytes, 50 * GiB);
+    const c2 = loadConfig({ ...base, RELAY_PANEL_API_KEY: "env-key", RELAY_PANEL_API_HASH: "env-hash" });
+    assert.equal(c2.panelKey, "");
+    assert.equal(c2.panelHash, "");
   });
 });

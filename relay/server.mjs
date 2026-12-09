@@ -27,9 +27,12 @@
  *                        (/proc/net/dev, loopback excluded) — the same thing the hosting provider bills, including
  *                        TLS/TCP overhead and non-relay traffic. app: count only relayed upload bytes × 2.
  *   RELAY_PANEL_API_URL  optional: the VPS control panel's client API (SolusVM-compatible, …/api/client/command.php).
- *   RELAY_PANEL_API_KEY / RELAY_PANEL_API_HASH  its per-server credentials. When set, the provider's own "bandwidth
- *                        used" figure (action=info&bw=1) becomes the counter every RELAY_PANEL_INTERVAL_MIN minutes
- *                        (default 10); the local counter only fills in the minutes between two syncs.
+ *                        Its key/hash are never read from the environment: they are systemd encrypted credentials
+ *                        (panel-api-key / panel-api-hash, see set-panel-key.sh), decrypted by systemd at start into
+ *                        $CREDENTIALS_DIRECTORY. Only action=info&bw=1 is ever sent. When configured, the provider's
+ *                        own figures drive the meter every RELAY_PANEL_INTERVAL_MIN minutes (default 10): used = the
+ *                        provider's "bandwidth used", quota = the provider's total minus RELAY_PANEL_RESERVE_GB
+ *                        (GiB, default 50) kept as a safety margin. The local counter fills in between two syncs.
  *   RELAY_USAGE_FILE     where the monthly counter is kept (default $STATE_DIRECTORY/usage.json)
  *   HOST / PORT          listen address (default 127.0.0.1:8790; put a TLS proxy such as Caddy in front)
  */
@@ -45,6 +48,12 @@ const num = (v, d, min, max) => {
   const n = Number(v);
   return v !== undefined && v !== "" && Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : d;
 };
+
+/** A systemd credential (LoadCredentialEncrypted=…), decrypted by systemd into $CREDENTIALS_DIRECTORY; "" if absent. */
+function readCredential(e, name) {
+  if (!e.CREDENTIALS_DIRECTORY) return "";
+  try { return readFileSync(`${e.CREDENTIALS_DIRECTORY}/${name}`, "utf8").trim(); } catch { return ""; }
+}
 
 export function loadConfig(e = env) {
   const cfg = {
@@ -62,9 +71,10 @@ export function loadConfig(e = env) {
     usageFile: e.RELAY_USAGE_FILE || (e.STATE_DIRECTORY ? `${e.STATE_DIRECTORY.split(":")[0]}/usage.json` : ""),
     usageSource: e.RELAY_USAGE_SOURCE === "app" || (e.RELAY_USAGE_SOURCE !== "nic" && !existsSync("/proc/net/dev")) ? "app" : "nic",
     panelUrl: /^https:\/\//.test(e.RELAY_PANEL_API_URL || "") ? e.RELAY_PANEL_API_URL.trim() : "",
-    panelKey: (e.RELAY_PANEL_API_KEY || "").trim(),
-    panelHash: (e.RELAY_PANEL_API_HASH || "").trim(),
+    panelKey: readCredential(e, "panel-api-key"),
+    panelHash: readCredential(e, "panel-api-hash"),
     panelIntervalMs: num(e.RELAY_PANEL_INTERVAL_MIN, 10, 2, 1440) * 60000,
+    panelReserveBytes: num(e.RELAY_PANEL_RESERVE_GB, 50, 0, 1e6) * 1024 ** 3,
     host: e.HOST || "127.0.0.1",
     port: num(e.PORT, 8790, 0, 65535),
   };
@@ -172,7 +182,10 @@ export function parsePanelBw(text) {
   return { total, used };
 }
 
-/** Ask the control panel how much traffic the provider has counted this month. */
+/**
+ * Ask the control panel how much traffic the provider has counted this month. Read-only by construction: the action is
+ * fixed to "info" with only the bandwidth flag — no other panel action (boot/reboot/shutdown…) exists in this code.
+ */
 export async function fetchPanelUsage(cfg, fetchImpl = fetch) {
   const body = new URLSearchParams({ key: cfg.panelKey, hash: cfg.panelHash, action: "info", bw: "1", rdtype: "json" });
   const res = await fetchImpl(cfg.panelUrl, { method: "POST", body, signal: AbortSignal.timeout(20000) });
@@ -202,11 +215,15 @@ export class Usage {
     this.sampledAt = 0;
     this.dirty = false;
     this.panel = null; // { total, used, at } from the provider's API
+    this.reserve = cfg.panelReserveBytes || 0;
+    this.panelOn = !!cfg.panelEnabled;
     let saved = null;
     if (this.file) {
       try { saved = JSON.parse(readFileSync(this.file, "utf8")); } catch { /* first run */ }
     }
     if (saved && saved.period === this.period && Number.isFinite(saved.bytes)) this.bytes = saved.bytes;
+    // quota from the provider's last known total, until the first sync after a restart
+    if (this.panelOn && saved && Number.isFinite(saved.panelTotal) && saved.panelTotal > 0) this.limit = Math.max(0, saved.panelTotal - this.reserve);
     if (this.source === "nic") {
       if (saved && Number.isFinite(saved.nic)) { this.nic = saved.nic; this.boot = saved.boot || ""; }
       this.sample(true);
@@ -254,6 +271,7 @@ export class Usage {
     this.sample(true);
     this.roll();
     this.bytes = used;
+    this.limit = Math.max(0, total - this.reserve);
     this.panel = { total, used, at: Date.now() };
     this.dirty = true;
   }
@@ -264,7 +282,7 @@ export class Usage {
     this.sample(true);
     if (!this.file || !this.dirty) return;
     try {
-      const data = { period: this.period, bytes: this.bytes, ...(this.source === "nic" ? { nic: this.nic, boot: this.boot } : {}) };
+      const data = { period: this.period, bytes: this.bytes, ...(this.source === "nic" ? { nic: this.nic, boot: this.boot } : {}), ...(this.panel ? { panelTotal: this.panel.total } : {}) };
       writeFileSync(`${this.file}.tmp`, JSON.stringify(data));
       renameSync(`${this.file}.tmp`, this.file);
       this.dirty = false;
@@ -443,16 +461,18 @@ export function createRelay(cfg) {
   const bucket = new TokenBucket(cfg.rateBytes);
   const slots = new Slots(cfg);
   const prep = preparer(cfg);
-  const usage = new Usage(cfg);
+  const panelEnabled = !!(cfg.panelUrl && cfg.panelKey && cfg.panelHash);
+  const usage = new Usage({ ...cfg, panelEnabled });
   const saver = setInterval(() => usage.save(), 15000);
   saver.unref?.();
   let panelTimer = null;
-  if (cfg.panelUrl && cfg.panelKey && cfg.panelHash) {
-    let lastErr = "";
+  if (panelEnabled) {
+    let lastErr = "init";
     const syncPanel = async () => {
       try {
-        usage.syncPanel(await fetchPanelUsage(cfg, cfg.fetch || fetch));
-        if (lastErr) console.log("panel api: ok again");
+        const p = await fetchPanelUsage(cfg, cfg.fetch || fetch);
+        usage.syncPanel(p);
+        if (lastErr) console.log(`panel api: synced used=${(p.used / 1024 ** 3).toFixed(2)}GiB total=${(p.total / 1024 ** 3).toFixed(0)}GiB quota=${(usage.limit / 1024 ** 3).toFixed(0)}GiB`);
         lastErr = "";
       } catch (e) {
         if (e.message !== lastErr) console.error(e.message); // never log the credentials
@@ -654,7 +674,7 @@ if (isMain) {
   const cfg = loadConfig();
   const { server } = createRelay(cfg);
   server.listen(cfg.port, cfg.host, () => {
-    console.log(`wopan relay on http://${cfg.host}:${server.address().port}  rate=${cfg.rateBytes / 125000}Mbps active<=${cfg.maxActive} perUser<=${cfg.maxPerUser} queue<=${cfg.maxQueue}  quota=${cfg.monthlyBytes ? cfg.monthlyBytes / 1e9 + "GB/month in+out (reset day " + cfg.resetDay + ", source " + (cfg.panelUrl && cfg.panelKey && cfg.panelHash ? "panel+" : "") + cfg.usageSource + ")" : "unlimited"}  origins=${[...cfg.origins].join(",")}`);
+    console.log(`wopan relay on http://${cfg.host}:${server.address().port}  rate=${cfg.rateBytes / 125000}Mbps active<=${cfg.maxActive} perUser<=${cfg.maxPerUser} queue<=${cfg.maxQueue}  quota=${cfg.monthlyBytes ? cfg.monthlyBytes / 1e9 + "GB/month in+out (reset day " + cfg.resetDay + ", source " + (cfg.panelUrl && cfg.panelKey && cfg.panelHash ? "panel(-" + cfg.panelReserveBytes / 1024 ** 3 + "GiB)+" : "") + cfg.usageSource + ")" : "unlimited"}  origins=${[...cfg.origins].join(",")}`);
   });
   const stop = () => server.close(() => process.exit(0));
   process.on("SIGTERM", stop);
