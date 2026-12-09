@@ -949,7 +949,7 @@
     const showProgress = () => {
       if (task.cancelled || task.failed || task.done) return;
       const bytes = estimate();
-      const pct = Math.min(100, (bytes / file.size) * 100);
+      const pct = Math.min(99, (bytes / file.size) * 100); // 收到全部回执前不显示 100%
       const secs = (Date.now() - started) / 1000;
       const speed = secs >= 2 ? `，${formatSize(Math.max(0, bytes - resumedBytes) / secs)}/s` : '';
       task.bar.style.width = `${pct.toFixed(1)}%`;
@@ -1033,6 +1033,7 @@
       viaRelay[i] = true;
       try {
         await sendPart(task, init.session, i, blob, (n) => { loaded[i] = n; }, relayUrl);
+        relay.fails = 0;
         finishPart(i, blob.size, Math.max(0.5, (Date.now() - sentAt[i]) / 1000), true);
         return true;
       } catch (e) {
@@ -1041,7 +1042,10 @@
         if (stopped() || e.code === 'aborted') throw e;
         if (e.status && e.status < 500 && e.status !== 429) throw e;
         queue.unshift(i);
-        if (e.status === 0 || e.status === 503 || e.status === 429 || e.status >= 520) {
+        // 连不上、繁忙，或连续失败（如中转进程挂了、Caddy 返回 502）→ 暂停中转，交给 Worker。
+        relay.fails = (relay.fails || 0) + 1;
+        if (e.status === 0 || e.status === 503 || e.status === 429 || e.status >= 520 || relay.fails >= 2) {
+          relay.fails = 0;
           relay.downUntil = Date.now() + 60000;
           return false;
         }
@@ -1056,9 +1060,10 @@
     const relayLoop = async () => {
       relayWorkers++;
       try {
-        while (queue.length && !stopped() && relayUp(relayUrl) && navigator.onLine) {
-          if (relay.active >= RELAY_SLOTS) { await sleep(200); continue; }
-          if (!(await relayPart(queue.shift()))) break;
+        // 中转暂停期间不退出：等暂停结束（60 秒）后，同一个文件剩下的分片会重新分给中转。
+        while (queue.length && !stopped()) {
+          if (!relayUp(relayUrl) || !navigator.onLine || relay.active >= RELAY_SLOTS) { await sleep(500); continue; }
+          await relayPart(queue.shift());
         }
       } finally {
         relayWorkers--;
@@ -1080,7 +1085,7 @@
     try {
       while (queue.length && !stopped()) {
         const pools = [];
-        if (relayUp(relayUrl)) for (let k = 0; k < RELAY_SLOTS; k++) pools.push(relayLoop());
+        if (relayUrl) for (let k = 0; k < RELAY_SLOTS; k++) pools.push(relayLoop());
         for (let k = 0; k < Math.min(PART_CONCURRENCY, queue.length); k++) pools.push(workerLoop());
         await Promise.all(pools);
       }

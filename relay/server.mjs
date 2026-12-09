@@ -262,7 +262,8 @@ export function createRelay(cfg) {
 
   function fail(req, res, error) {
     const status = error.status || 502;
-    if (status === 503) stats.busy++; else stats.failed++;
+    if (status === 503) stats.busy++;
+    else if (new URL(req.url || "/", "http://relay.local").pathname === "/part") stats.failed++; // 扫描器等的 404/403 不计入
     if (status >= 500 && status !== 503) console.error(new Date().toISOString(), "part failed:", error.message);
     send(res, status, { error: error.status ? error.message : "中转失败，请重试", code: error.code || (status === 400 ? "bad_part_size" : "relay_error") });
     // Stop reading a body we will not use.

@@ -18,7 +18,16 @@ Worker 约 0.3 MB/s），但有总带宽上限；前端按实测速度自动分�
 - `RELAY_MAX_ACTIVE` / `RELAY_MAX_PER_USER` / `RELAY_MAX_QUEUE`：同时转发的分片数、每用户上限、排队上限。排满时返回 503，浏览器改走 Worker。
 - 运行状态：`curl https://up.example.com/health`
 
-## 部署（Docker，推荐）
+## 当前部署（RackNerd + Cloudflare 橙色云）
+
+- 域名 `upload.pige.ink` 经 Cloudflare 代理（SSL 模式「完全」），Caddy 通过 HTTP-01 自动申请 Let's Encrypt 证书。
+- 服务器上 `/opt/wopan-relay/` 放 `server.mjs`、`.env`（参考 `.env.example`）、`Caddyfile.cloudflare`、`wopan-relay.service`，
+  然后 `bash install.sh`：安装 Node 22、Caddy，启用 systemd 服务。
+- 防火墙（ufw）：22 端口开放；80/443 只放行 Cloudflare IP 段（https://www.cloudflare.com/ips-v4 、ips-v6）。
+- 分配规则：Worker 单片约 30 秒，中转单片约 2–3 秒，前端只在队列长于「Worker 一片时间内中转能传完的片数」时才分片给 Worker，
+  所以几百 MB 以内的文件通常全部走中转；中转繁忙/故障时自动改走 Worker，暂停 60 秒后重新接入。
+
+## 部署（Docker）
 
 1. 准备子域名（如 `up.example.com`）A 记录指向服务器。**若域名在 Cloudflare，必须设为灰色云（仅 DNS）**，否则流量又绕回 Cloudflare。
 2. 生成共享密钥：`openssl rand -hex 32`
