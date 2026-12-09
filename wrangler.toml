@@ -1,4 +1,4 @@
-﻿name = "wopan-worker"
+name = "wopan-worker"
 main = "src/index.ts"
 compatibility_date = "2026-07-07"
 
@@ -7,23 +7,32 @@ directory = "./public"
 binding = "ASSETS"
 not_found_handling = "none"
 
-[vars]
-# Worker 自身访问令牌请使用 secret 或本地 .dev.vars 配置。
+[observability]
+enabled = true
 
-# 联通云盘默认接口，来自 wopan-sdk-go。上传域名默认通过 GetZoneInfo 动态发现；WOPAN_ZONE_URL 等于内置默认值时不会阻止动态发现。
+# 控制面：用户、文件夹权限、云盘令牌（单飞刷新）、限流、审计日志。
+# SQLite 存储的 Durable Object，Workers 免费计划可用。
+[[durable_objects.bindings]]
+name = "CONTROL"
+class_name = "ControlPlane"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ControlPlane"]
+
+[vars]
+# 联通云盘默认接口，来自 wopan-sdk-go。上传域名等于默认值时仍会通过 GetZoneInfo 动态发现。
 WOPAN_BASE_URL = "https://panservice.mail.wo.cn"
 WOPAN_ZONE_URL = "https://tjupload.pan.wo.cn"
-
-# 0 = 个人空间，1 = 家庭空间。家庭空间需要同时配置 WOPAN_FAMILY_ID。
+# 0 = 个人空间，1 = 家庭空间（需同时配置 WOPAN_FAMILY_ID）。
 WOPAN_SPACE_TYPE = "0"
 WOPAN_FAMILY_ID = ""
+# 会话有效期（小时）、文件床链接默认有效期（天，0 = 永久）。
+SESSION_TTL_HOURS = "12"
+BED_LINK_TTL_DAYS = "0"
 
-# 生产环境不要把云盘 token 写在这里，使用：
-# wrangler secret put APP_TOKEN
-# wrangler secret put WOPAN_ACCESS_TOKEN
-# wrangler secret put WOPAN_REFRESH_TOKEN
-
-[[kv_namespaces]]
-binding = "TOKEN_KV"
-id = "83aea52ae9e84a2b8fb04f3e87dcc71f"
-
+# 机密信息只用 secret 配置，切勿写在这里：
+#   wrangler secret put APP_SECRET        # >= 32 字符随机串，所有签名密钥由它派生
+#   wrangler secret put ADMIN_PASSWORD    # >= 12 位，初始管理员密码；修改它会重置管理员密码
+#   wrangler secret put WOPAN_ACCESS_TOKEN   # 可选，也可在界面用短信登录
+#   wrangler secret put WOPAN_REFRESH_TOKEN  # 可选

@@ -1,0 +1,1090 @@
+'use strict';
+/*
+ * 盼云前端。安全约定：
+ *  - 所有用户/文件数据只通过 textContent / 属性写入 DOM，绝不使用 innerHTML。
+ *  - 会话放在 HttpOnly Cookie 中，前端拿不到；写操作统一带 X-Wopan-Request 头（CSRF 防护）。
+ *  - 每个文件/文件夹都带服务端签发的 cap（访问凭证），操作时原样回传。
+ */
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  // ------------------------------------------------------------------ DOM helper
+  function h(tag, props, ...children) {
+    const el = document.createElement(tag);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (v === undefined || v === null || v === false) continue;
+        if (k === 'class') el.className = v;
+        else if (k === 'text') el.textContent = v;
+        else if (k === 'dataset') Object.assign(el.dataset, v);
+        else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+        else if (k === 'value') el.value = v;
+        else if (k === 'checked' || k === 'disabled' || k === 'hidden' || k === 'selected') el[k] = !!v;
+        else el.setAttribute(k, v === true ? '' : String(v));
+      }
+    }
+    for (const c of children.flat()) {
+      if (c === null || c === undefined || c === false) continue;
+      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return el;
+  }
+
+  // ------------------------------------------------------------------ state
+  const state = {
+    user: null,
+    root: null,
+    stack: [],
+    items: [],
+    page: 0,
+    pageSize: 50,
+    hasMore: false,
+    selected: new Map(),
+    loading: false,
+    loadSeq: 0,
+  };
+  const can = (perm) => !!state.user && state.user.permissions.includes(perm);
+  const currentDir = () => state.stack[state.stack.length - 1];
+  const refOf = (it) => ({ id: it.id, fid: it.fid, type: it.type, cap: it.cap });
+
+  // ------------------------------------------------------------------ API
+  class ApiError extends Error {
+    constructor(status, message, code) {
+      super(message);
+      this.status = status;
+      this.code = code;
+    }
+  }
+
+  async function api(method, path, body, opts = {}) {
+    const headers = { 'X-Wopan-Request': '1' };
+    let payload;
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      payload = JSON.stringify(body);
+    }
+    let res;
+    try {
+      res = await fetch(path, { method, headers, body: payload, credentials: 'same-origin', signal: opts.signal });
+    } catch (e) {
+      throw new ApiError(0, '网络错误，请检查连接', 'network');
+    }
+    const isJson = (res.headers.get('Content-Type') || '').includes('application/json');
+    const data = isJson ? await res.json().catch(() => null) : null;
+    if (!res.ok) {
+      const err = new ApiError(res.status, (data && data.error) || `请求失败（${res.status}）`, data && data.code);
+      if (res.status === 401 && !opts.allow401) showLogin(err.message);
+      if ((err.code === 'bad_cap' || err.code === 'cap_expired') && !opts.noCapRecovery) {
+        toast('访问凭证已更新，正在刷新列表…', 'error');
+        setTimeout(() => load(state.page), 0);
+      }
+      throw err;
+    }
+    return data;
+  }
+  const qs = (it, extra = {}) => new URLSearchParams({ id: it.id, fid: it.fid, cap: it.cap, ...extra }).toString();
+
+  // ------------------------------------------------------------------ toast / modal / menu
+  function toast(message, kind = 'ok', ms = 3200) {
+    const el = h('div', { class: `toast ${kind}`, text: message });
+    $('toasts').append(el);
+    setTimeout(() => el.remove(), ms);
+  }
+  const fail = (e) => toast(e && e.message ? e.message : String(e), 'error', 5000);
+
+  const modalStack = [];
+  function modal({ title, body, foot, cls = '' }) {
+    const close = () => {
+      mask.remove();
+      const i = modalStack.indexOf(api_);
+      if (i >= 0) modalStack.splice(i, 1);
+      onClose.forEach((f) => f());
+    };
+    const onClose = [];
+    const bodyEl = h('div', { class: 'modal-body' }, body);
+    const box = h(
+      'div',
+      { class: `modal ${cls}`, role: 'dialog', 'aria-modal': 'true' },
+      h('div', { class: 'modal-head' }, h('h3', { text: title }), h('button', { class: 'small ghost', text: '关闭', onclick: close })),
+      bodyEl,
+      foot && foot.length ? h('div', { class: 'modal-foot' }, foot) : null,
+    );
+    const mask = h('div', { class: 'mask', onmousedown: (e) => { if (e.target === mask) close(); } }, box);
+    document.body.append(mask);
+    const api_ = { el: box, body: bodyEl, close, onClose: (f) => onClose.push(f) };
+    modalStack.push(api_);
+    const first = box.querySelector('input, select, textarea');
+    if (first) setTimeout(() => first.focus(), 0);
+    return api_;
+  }
+
+  function promptText({ title, label, value = '', placeholder = '', type = 'text' }) {
+    return new Promise((resolve) => {
+      const input = h('input', { value, placeholder, type, maxlength: 255 });
+      let done = false;
+      const submit = () => { done = true; m.close(); resolve(input.value); };
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+      const m = modal({
+        title,
+        body: [h('label', { class: 'field', text: label }), input],
+        foot: [h('button', { text: '取消', onclick: () => m.close() }), h('button', { class: 'primary', text: '确定', onclick: submit })],
+      });
+      m.onClose(() => { if (!done) resolve(null); });
+      setTimeout(() => input.select(), 0);
+    });
+  }
+
+  function confirmBox(message, { danger = false, ok = '确定' } = {}) {
+    return new Promise((resolve) => {
+      let done = false;
+      const m = modal({
+        title: '请确认',
+        body: h('div', { text: message }),
+        foot: [
+          h('button', { text: '取消', onclick: () => m.close() }),
+          h('button', { class: danger ? 'danger' : 'primary', text: ok, onclick: () => { done = true; m.close(); resolve(true); } }),
+        ],
+      });
+      m.onClose(() => { if (!done) resolve(false); });
+    });
+  }
+
+  let openMenuEl = null;
+  function closeMenu() {
+    if (openMenuEl) { openMenuEl.remove(); openMenuEl = null; }
+  }
+  function openMenu(anchor, entries) {
+    closeMenu();
+    const menu = h('div', { class: 'menu', role: 'menu' });
+    for (const e of entries) {
+      if (!e) continue;
+      if (e === '-') { menu.append(h('hr')); continue; }
+      menu.append(h('button', { class: e.danger ? 'danger' : '', text: e.label, onclick: () => { closeMenu(); e.onClick(); } }));
+    }
+    document.body.append(menu);
+    const r = anchor.getBoundingClientRect();
+    const mw = menu.offsetWidth;
+    const mh = menu.offsetHeight;
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw))}px`;
+    menu.style.top = `${r.bottom + mh + 8 > window.innerHeight ? Math.max(8, r.top - mh - 4) : r.bottom + 4}px`;
+    openMenuEl = menu;
+  }
+  document.addEventListener('mousedown', (e) => { if (openMenuEl && !openMenuEl.contains(e.target)) closeMenu(); });
+  window.addEventListener('scroll', closeMenu, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (openMenuEl) return closeMenu();
+    const top = modalStack[modalStack.length - 1];
+    if (top) top.close();
+  });
+
+  function copyRow(value, label = '复制') {
+    const input = h('input', { value, readonly: true });
+    return h('div', { class: 'copy-row' }, input, h('button', {
+      class: 'small primary',
+      text: label,
+      onclick: async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          toast('已复制');
+        } catch (_) {
+          input.select();
+          toast('请手动复制', 'error');
+        }
+      },
+    }));
+  }
+
+  // ------------------------------------------------------------------ formatting
+  function formatSize(n) {
+    if (!Number.isFinite(n) || n <= 0) return n === 0 ? '0 B' : '-';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return `${n.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+  }
+  function formatTime(v) {
+    const s = String(v || '');
+    if (/^\d{13}$/.test(s)) return new Date(Number(s)).toLocaleString('zh-CN', { hour12: false });
+    const m = s.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/);
+    if (m) return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
+    return s;
+  }
+  const extOf = (name) => (String(name).includes('.') ? String(name).split('.').pop().toLowerCase() : '');
+  const IMAGE_EXT = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'avif'];
+  const VIDEO_EXT = ['mp4', 'm4v', 'webm', 'ogv', 'mov'];
+  const AUDIO_EXT = ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus'];
+  const TEXT_EXT = ['txt', 'md', 'log', 'csv', 'tsv', 'json', 'xml', 'yaml', 'yml', 'ini', 'conf', 'toml', 'js', 'mjs', 'ts', 'tsx', 'jsx', 'py', 'go', 'rs', 'java', 'kt', 'c', 'h', 'cpp', 'hpp', 'cs', 'sh', 'bat', 'ps1', 'css', 'scss', 'html', 'htm', 'svg', 'sql', 'srt', 'vtt'];
+  function iconFor(it) {
+    if (it.type === 0) return '/icons/folder.png';
+    const ext = extOf(it.name);
+    if (IMAGE_EXT.includes(ext) || ['svg', 'heic'].includes(ext)) return '/icons/image.png';
+    if (VIDEO_EXT.includes(ext) || ['mkv', 'avi', 'flv', 'wmv', 'mpg', 'mpeg'].includes(ext)) return '/icons/video.png';
+    if (AUDIO_EXT.includes(ext) || ['wma', 'ape'].includes(ext)) return '/icons/music.png';
+    if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'iso', 'tgz'].includes(ext)) return '/icons/archive.png';
+    return '/icons/file.png';
+  }
+
+  // ------------------------------------------------------------------ auth views
+  function showLogin(message) {
+    state.user = null;
+    $('appView').hidden = true;
+    $('topActions').hidden = true;
+    $('uploadPanel').hidden = true;
+    while (modalStack.length) modalStack[modalStack.length - 1].close();
+    $('loginView').hidden = false;
+    $('loginError').textContent = message && message !== '请先登录' ? message : '';
+    setTimeout(() => $('loginUser').focus(), 0);
+  }
+
+  $('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('loginError').textContent = '';
+    $('loginSubmit').disabled = true;
+    try {
+      await api('POST', '/api/auth/login', { username: $('loginUser').value.trim(), password: $('loginPass').value }, { allow401: true });
+      $('loginPass').value = '';
+      await boot();
+    } catch (err) {
+      $('loginError').textContent = err.message;
+    } finally {
+      $('loginSubmit').disabled = false;
+    }
+  });
+
+  async function boot() {
+    let me;
+    try {
+      me = await api('GET', '/api/me', undefined, { allow401: true });
+    } catch (err) {
+      if (err.status === 401) return showLogin();
+      $('loginView').hidden = false;
+      $('loginError').textContent = err.message;
+      return;
+    }
+    state.user = me.user;
+    state.root = me.root;
+    state.stack = [me.root];
+    state.page = 0;
+    $('loginView').hidden = true;
+    $('appView').hidden = false;
+    $('topActions').hidden = false;
+    $('userName').textContent = me.user.username;
+    const roleLabel = { admin: '管理员', editor: '编辑', viewer: '只读' }[me.user.role] || me.user.role;
+    $('userRole').textContent = roleLabel;
+    $('userRole').className = `role-badge ${me.user.role}`;
+    $('adminBtn').hidden = !can('admin');
+    document.querySelectorAll('[data-perm]').forEach((el) => { el.hidden = !can(el.dataset.perm); });
+    if (!me.wopan.configured) {
+      toast(can('admin') ? '云盘尚未登录：请在「管理 → 云盘账号」中用短信登录' : '云盘尚未登录，请联系管理员', 'error', 8000);
+    }
+    await load(0);
+  }
+
+  // ------------------------------------------------------------------ listing
+  /**
+   * Caps are invalidated when folder rules change (or after 24h). Re-derive fresh caps for the
+   * current path by walking it again from the root; stop where a folder is no longer visible.
+   */
+  async function recoverPath() {
+    const me = await api('GET', '/api/me');
+    state.root = me.root;
+    const fresh = [me.root];
+    for (const old of state.stack.slice(1)) {
+      const parent = fresh[fresh.length - 1];
+      let found = null;
+      for (let page = 0; page < 20 && !found; page++) {
+        const data = await api('GET', `/api/list?${qs(parent, { page: String(page), pageSize: '200' })}`, undefined, { noCapRecovery: true });
+        found = data.items.find((i) => i.id === old.id && i.type === 0) || null;
+        if (!data.hasMore) break;
+      }
+      if (!found) {
+        toast(`「${old.name}」已不可访问，已返回上级`, 'error');
+        break;
+      }
+      fresh.push({ ...refOf(found), name: found.name });
+    }
+    state.stack = fresh;
+  }
+
+  async function load(page = state.page, recovered = false) {
+    const dir = currentDir();
+    if (!dir) return;
+    const seq = ++state.loadSeq;
+    state.loading = true;
+    $('rows').replaceChildren(h('tr', null, h('td', { colspan: 5, class: 'empty', text: '加载中…' })));
+    try {
+      let data;
+      try {
+        data = await api('GET', `/api/list?${qs(dir, { page: String(page), pageSize: String(state.pageSize) })}`, undefined, { noCapRecovery: true });
+      } catch (err) {
+        if (recovered || (err.code !== 'bad_cap' && err.code !== 'cap_expired')) throw err;
+        await recoverPath();
+        if (seq === state.loadSeq) { state.loading = false; return load(page, true); }
+        return;
+      }
+      if (seq !== state.loadSeq) return;
+      state.items = data.items;
+      state.page = data.page;
+      state.hasMore = data.hasMore;
+      state.selected.clear();
+      render();
+    } catch (err) {
+      if (seq !== state.loadSeq) return;
+      $('rows').replaceChildren(h('tr', null, h('td', { colspan: 5, class: 'empty error-text', text: err.message })));
+    } finally {
+      if (seq === state.loadSeq) state.loading = false;
+      renderPager();
+    }
+  }
+
+  function enter(item) {
+    state.stack.push({ id: item.id, fid: item.fid, type: 0, cap: item.cap, name: item.name });
+    load(0);
+  }
+
+  function renderCrumbs() {
+    const nav = $('crumbs');
+    nav.replaceChildren();
+    state.stack.forEach((d, i) => {
+      if (i > 0) nav.append(h('span', { class: 'sep', text: '/' }));
+      const last = i === state.stack.length - 1;
+      nav.append(h('button', {
+        class: last ? 'current' : '',
+        text: d.name,
+        onclick: () => { if (last) return; state.stack = state.stack.slice(0, i + 1); load(0); },
+      }));
+    });
+    $('backBtn').disabled = state.stack.length <= 1;
+  }
+
+  function renderPager() {
+    $('pageInfo').textContent = `第 ${state.page + 1} 页`;
+    $('pagePrev').disabled = state.page <= 0 || state.loading;
+    $('pageNext').disabled = !state.hasMore || state.loading;
+  }
+
+  function renderBulk() {
+    const n = state.selected.size;
+    $('bulkBar').hidden = n === 0;
+    $('bulkCount').textContent = `已选 ${n} 项`;
+    $('checkAll').checked = n > 0 && n === state.items.length;
+    $('checkAll').indeterminate = n > 0 && n < state.items.length;
+  }
+
+  function render() {
+    renderCrumbs();
+    const tbody = $('rows');
+    tbody.replaceChildren();
+    if (!state.items.length) {
+      tbody.append(h('tr', null, h('td', { colspan: 5, class: 'empty', text: '空文件夹' })));
+    }
+    for (const it of state.items) {
+      const isDir = it.type === 0;
+      const check = h('input', {
+        type: 'checkbox',
+        'aria-label': `选择 ${it.name}`,
+        checked: state.selected.has(it.id),
+        onchange: (e) => { if (e.target.checked) state.selected.set(it.id, it); else state.selected.delete(it.id); renderBulk(); },
+      });
+      const nameBtn = h('button', { class: 'name-btn', text: it.name, title: it.name, onclick: () => (isDir ? enter(it) : preview(it)) });
+      const ops = h('div', { class: 'ops' });
+      if (isDir) {
+        ops.append(h('button', { class: 'small', text: '打开', onclick: () => enter(it) }));
+      } else {
+        ops.append(h('button', { class: 'small opt', text: '预览', onclick: () => preview(it) }));
+        ops.append(h('button', { class: 'small', text: '下载', onclick: () => download(it) }));
+      }
+      const more = h('button', { class: 'small', text: '更多', 'aria-haspopup': 'menu', onclick: () => openMenu(more, itemMenu(it)) });
+      ops.append(more);
+      tbody.append(h('tr', { class: isDir ? 'dir' : 'file' },
+        h('td', { class: 'col-check' }, check),
+        h('td', null, h('div', { class: 'name-cell' }, h('img', { src: iconFor(it), alt: '' }), nameBtn, it.restricted ? h('span', { class: 'lock', text: '受限' }) : null)),
+        h('td', { class: 'col-size hide-mobile', text: isDir ? '-' : formatSize(it.size) }),
+        h('td', { class: 'col-time hide-mobile', text: formatTime(it.createTime) }),
+        h('td', { class: 'col-ops' }, ops),
+      ));
+    }
+    renderBulk();
+    renderPager();
+  }
+
+  function itemMenu(it) {
+    const isDir = it.type === 0;
+    return [
+      isDir ? { label: '打包下载', onClick: () => packDownload([it]) } : { label: '预览', onClick: () => preview(it) },
+      !isDir && { label: '通过服务器下载', onClick: () => download(it, true) },
+      can('share') && { label: '分享 / 链接', onClick: () => shareDialog([it]) },
+      can('write') && '-',
+      can('write') && { label: '重命名', onClick: () => renameItem(it) },
+      can('write') && { label: '移动到…', onClick: () => moveCopy([it], 'move') },
+      can('write') && { label: '复制到…', onClick: () => moveCopy([it], 'copy') },
+      can('admin') && isDir && { label: '访问权限…', onClick: () => aclDialog(it) },
+      can('write') && '-',
+      can('write') && { label: '删除', danger: true, onClick: () => deleteItems([it]) },
+    ];
+  }
+
+  // ------------------------------------------------------------------ toolbar
+  $('reloadBtn').onclick = () => load(state.page);
+  $('backBtn').onclick = () => { if (state.stack.length > 1) { state.stack.pop(); load(0); } };
+  $('pagePrev').onclick = () => { if (state.page > 0) load(state.page - 1); };
+  $('pageNext').onclick = () => { if (state.hasMore) load(state.page + 1); };
+  $('pageSize').onchange = () => { state.pageSize = Number($('pageSize').value) || 50; load(0); };
+  $('checkAll').onchange = (e) => {
+    state.selected.clear();
+    if (e.target.checked) for (const it of state.items) state.selected.set(it.id, it);
+    render();
+  };
+  $('bulkClear').onclick = () => { state.selected.clear(); render(); };
+  $('bulkDownload').onclick = () => packDownload([...state.selected.values()]);
+  $('bulkShare').onclick = () => shareDialog([...state.selected.values()]);
+  $('bulkMove').onclick = () => moveCopy([...state.selected.values()], 'move');
+  $('bulkCopy').onclick = () => moveCopy([...state.selected.values()], 'copy');
+  $('bulkDelete').onclick = () => deleteItems([...state.selected.values()]);
+
+  $('mkdirBtn').onclick = async () => {
+    const name = await promptText({ title: '新建文件夹', label: '文件夹名称' });
+    if (!name) return;
+    try {
+      await api('POST', '/api/mkdir', { parent: refOf(currentDir()), name });
+      toast('已创建');
+      load(state.page);
+    } catch (e) { fail(e); }
+  };
+
+  async function renameItem(it) {
+    const name = await promptText({ title: '重命名', label: '新名称', value: it.name });
+    if (!name || name === it.name) return;
+    try {
+      await api('POST', '/api/rename', { item: refOf(it), name });
+      toast('已重命名');
+      load(state.page);
+    } catch (e) { fail(e); }
+  }
+
+  async function deleteItems(items) {
+    if (!items.length) return;
+    const label = items.length === 1 ? `「${items[0].name}」` : `${items.length} 个项目`;
+    if (!(await confirmBox(`确定删除 ${label}？`, { danger: true, ok: '删除' }))) return;
+    try {
+      await api('POST', '/api/delete', { items: items.map(refOf) });
+      toast('已删除');
+      load(state.page);
+    } catch (e) { fail(e); }
+  }
+
+  function download(it, viaServer = false) {
+    const url = `/api/file/download?${qs(it, { name: it.name, ...(viaServer ? { mode: 'proxy' } : {}) })}`;
+    const a = h('a', { href: url, rel: 'noreferrer' });
+    if (viaServer) a.setAttribute('download', it.name);
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+
+  async function packDownload(items) {
+    if (!items.length) return;
+    if (items.length === 1 && items[0].type === 1) return download(items[0]);
+    try {
+      const name = items.length === 1 ? items[0].name : `${items[0].name} 等 ${items.length} 项`;
+      const data = await api('POST', '/api/pack', { items: items.map(refOf), name });
+      const a = h('a', { href: data.download, rel: 'noreferrer', download: `${name}.zip` });
+      document.body.append(a);
+      a.click();
+      a.remove();
+    } catch (e) { fail(e); }
+  }
+
+  // ------------------------------------------------------------------ preview
+  function preview(it) {
+    const ext = extOf(it.name);
+    const viewUrl = `/api/file/view?${qs(it, { name: it.name })}`;
+    const body = h('div', { class: 'preview-body' });
+    const m = modal({
+      title: it.name,
+      body,
+      cls: 'preview',
+      foot: [
+        h('button', { text: '在新标签打开', onclick: () => window.open(viewUrl, '_blank', 'noopener,noreferrer') }),
+        h('button', { class: 'primary', text: '下载', onclick: () => download(it) }),
+      ],
+    });
+    if (IMAGE_EXT.includes(ext)) {
+      body.append(h('img', { src: viewUrl, alt: it.name }));
+    } else if (VIDEO_EXT.includes(ext)) {
+      body.append(h('video', { src: viewUrl, controls: true, preload: 'metadata', playsinline: true }));
+    } else if (AUDIO_EXT.includes(ext)) {
+      body.append(h('audio', { src: viewUrl, controls: true, preload: 'metadata' }));
+    } else if (ext === 'pdf') {
+      body.append(h('div', { class: 'muted', text: 'PDF 请点击「在新标签打开」查看，或直接下载。' }));
+    } else if (TEXT_EXT.includes(ext) || it.size < 256 * 1024 && ext === '') {
+      body.append(h('div', { class: 'muted', text: '加载中…' }));
+      const ctrl = new AbortController();
+      m.onClose(() => ctrl.abort());
+      fetch(viewUrl, { headers: { Range: 'bytes=0-1048575' }, credentials: 'same-origin', signal: ctrl.signal })
+        .then(async (r) => {
+          if (!r.ok && r.status !== 206) throw new Error((await r.json().catch(() => ({}))).error || `预览失败（${r.status}）`);
+          const text = await r.text();
+          body.replaceChildren(h('pre', { text: r.status === 206 && it.size > 1048576 ? `${text}\n\n…（仅显示前 1 MB）` : text }));
+        })
+        .catch((e) => { if (e.name !== 'AbortError') body.replaceChildren(h('div', { class: 'error-text', text: e.message })); });
+    } else {
+      body.append(h('div', { class: 'muted', text: `暂不支持在线预览该类型（${ext || '未知'}），请下载后查看。` }));
+    }
+  }
+
+  // ------------------------------------------------------------------ share
+  function shareDialog(items) {
+    if (!items.length) return;
+    const files = items.filter((i) => i.type === 1);
+    const single = items.length === 1 && files.length === 1;
+    const out = h('div');
+    const days = h('select', null,
+      h('option', { value: '1', text: '1 天' }), h('option', { value: '7', text: '7 天', selected: true }),
+      h('option', { value: '30', text: '30 天' }), h('option', { value: '0', text: '永久' }));
+    const bedTtl = h('select', null,
+      h('option', { value: '0', text: '永久有效' }), h('option', { value: '1', text: '1 天' }),
+      h('option', { value: '7', text: '7 天' }), h('option', { value: '30', text: '30 天' }));
+    const run = (btn, fn) => async () => {
+      btn.disabled = true;
+      try { await fn(); } catch (e) { fail(e); } finally { btn.disabled = false; }
+    };
+
+    const shareBtn = h('button', { class: 'primary', text: '生成沃盘分享链接' });
+    shareBtn.onclick = run(shareBtn, async () => {
+      const data = await api('POST', '/api/share', { items: items.map(refOf), days: Number(days.value) });
+      out.append(h('div', { class: 'section-title', text: `沃盘分享${data.shareCode ? `（提取码 ${data.shareCode}）` : ''}` }));
+      if (data.shareUrl) out.append(copyRow(data.shareCode ? `${data.shareUrl} 提取码：${data.shareCode}` : data.shareUrl));
+      else out.append(h('div', { class: 'error-text', text: '上游未返回分享链接' }));
+    });
+
+    const blocks = [
+      h('div', { class: 'section-title', text: '沃盘分享链接' }),
+      h('div', { class: 'form-grid' }, h('div', null, h('label', { class: 'field', text: '有效期' }), days), shareBtn),
+    ];
+
+    if (files.length && files.length === items.length) {
+      const bedBtn = h('button', { text: '生成文件床链接' });
+      bedBtn.onclick = run(bedBtn, async () => {
+        const data = await api('POST', '/api/links', { items: files.map((f) => ({ ...refOf(f), name: f.name })), ttlDays: Number(bedTtl.value) });
+        out.append(h('div', { class: 'section-title', text: '文件床链接（302 跳转直链；加 ?mode=proxy 走服务器，适合图片外链）' }));
+        data.links.forEach((l) => out.append(copyRow(l.url)));
+      });
+      const directBtn = h('button', { text: '获取临时直链' });
+      directBtn.onclick = run(directBtn, async () => {
+        const data = await api('POST', '/api/file/direct', { items: files.map(refOf) });
+        out.append(h('div', { class: 'section-title', text: '沃盘临时直链（有时效，过期需重新获取）' }));
+        data.urls.forEach((u) => out.append(u.url ? copyRow(u.url) : h('div', { class: 'error-text', text: `${u.fid} 获取失败` })));
+      });
+      blocks.push(
+        h('div', { class: 'section-title', text: '文件床 / 直链' }),
+        h('div', { class: 'form-grid' }, h('div', null, h('label', { class: 'field', text: '文件床链接有效期' }), bedTtl), bedBtn, directBtn),
+      );
+    }
+    if (!single) {
+      const packBtn = h('button', { text: '获取打包直链' });
+      packBtn.onclick = run(packBtn, async () => {
+        const data = await api('POST', '/api/pack', { items: items.map(refOf) });
+        out.append(h('div', { class: 'section-title', text: `打包直链（${items.length} 项 zip）` }));
+        if (data.url) out.append(copyRow(data.url));
+      });
+      blocks.push(h('div', { class: 'section-title', text: '打包' }), packBtn);
+    }
+    blocks.push(out);
+    modal({ title: single ? `分享：${items[0].name}` : `分享 ${items.length} 个项目`, body: blocks });
+  }
+
+  // ------------------------------------------------------------------ folder picker / move / copy
+  function pickFolder({ title, okText = '选择此文件夹', exclude = new Set() }) {
+    return new Promise((resolve) => {
+      const stack = [state.root];
+      const crumbs = h('div', { class: 'crumbs' });
+      const list = h('div', { class: 'picker-list' });
+      let done = false;
+      const refresh = async () => {
+        crumbs.replaceChildren();
+        stack.forEach((d, i) => {
+          if (i) crumbs.append(h('span', { class: 'sep', text: '/' }));
+          crumbs.append(h('button', { class: i === stack.length - 1 ? 'current' : '', text: d.name, onclick: () => { stack.splice(i + 1); refresh(); } }));
+        });
+        list.replaceChildren(h('div', { class: 'empty', text: '加载中…' }));
+        try {
+          const top = stack[stack.length - 1];
+          const data = await api('GET', `/api/list?${qs(top, { page: '0', pageSize: '200' })}`);
+          const dirs = data.items.filter((i) => i.type === 0 && !exclude.has(i.id));
+          list.replaceChildren(...(dirs.length ? dirs.map((d) => h('button', { onclick: () => { stack.push({ ...refOf(d), name: d.name }); refresh(); } }, h('img', { src: '/icons/folder.png', alt: '' }), d.name)) : [h('div', { class: 'empty', text: '没有子文件夹' })]));
+        } catch (e) {
+          list.replaceChildren(h('div', { class: 'empty error-text', text: e.message }));
+        }
+      };
+      const m = modal({
+        title,
+        body: [crumbs, list],
+        foot: [h('button', { text: '取消', onclick: () => m.close() }), h('button', { class: 'primary', text: okText, onclick: () => { done = true; m.close(); resolve(stack[stack.length - 1]); } })],
+      });
+      m.onClose(() => { if (!done) resolve(null); });
+      refresh();
+    });
+  }
+
+  async function moveCopy(items, op) {
+    if (!items.length) return;
+    const target = await pickFolder({ title: op === 'move' ? '移动到' : '复制到', okText: op === 'move' ? '移动到这里' : '复制到这里', exclude: new Set(items.map((i) => i.id)) });
+    if (!target) return;
+    try {
+      await api('POST', `/api/${op}`, { items: items.map(refOf), target: refOf(target) });
+      toast(op === 'move' ? '已移动' : '已复制');
+      load(state.page);
+    } catch (e) { fail(e); }
+  }
+
+  // ------------------------------------------------------------------ uploads
+  const uploads = { queue: [], active: 0, max: 3, reloadTimer: null };
+
+  function enqueueUploads(fileList) {
+    if (!can('write')) return toast('没有上传权限', 'error');
+    const files = Array.from(fileList || []).filter((f) => f && f.size >= 0);
+    if (!files.length) return;
+    const dir = { ...currentDir() };
+    $('uploadPanel').hidden = false;
+    for (const file of files) {
+      const bar = h('div', { class: 'bar' });
+      const status = h('span', { text: '等待中' });
+      const cancel = h('button', { class: 'small ghost', text: '取消' });
+      const el = h('div', { class: 'upload-item' },
+        h('div', { class: 'row' }, h('span', { class: 'fname', text: file.name, title: file.name }), cancel),
+        h('div', { class: 'row muted' }, status, h('span', { text: `${formatSize(file.size)} → ${dir.name}` })),
+        h('div', { class: 'track' }, bar));
+      const task = { file, dir, el, bar, status, xhr: null, cancelled: false, done: false };
+      cancel.onclick = () => {
+        task.cancelled = true;
+        if (task.xhr) task.xhr.abort();
+        if (!task.done) setTask(task, '已取消', 'error');
+        cancel.remove();
+      };
+      $('uploadList').prepend(el);
+      uploads.queue.push(task);
+    }
+    pumpUploads();
+  }
+
+  function setTask(task, text, cls) {
+    task.status.textContent = text;
+    if (cls) task.el.classList.add(cls);
+  }
+
+  function updateSummary() {
+    const items = $('uploadList').children.length;
+    $('uploadSummary').textContent = `上传任务（进行中 ${uploads.active}，排队 ${uploads.queue.length}，共 ${items}）`;
+  }
+
+  function pumpUploads() {
+    updateSummary();
+    while (uploads.active < uploads.max && uploads.queue.length) {
+      const task = uploads.queue.shift();
+      if (task.cancelled) continue;
+      uploads.active++;
+      runUpload(task)
+        .catch((e) => { if (!task.cancelled) setTask(task, e.message || '上传失败', 'error'); })
+        .finally(() => { uploads.active--; pumpUploads(); });
+    }
+  }
+
+  function sendPart(task, session, index, blob, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      task.xhr = xhr;
+      xhr.open('POST', `/api/upload/part?part=${index}`);
+      xhr.setRequestHeader('X-Wopan-Request', '1');
+      xhr.setRequestHeader('X-Upload-Session', session);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = (e) => onProgress(e.loaded);
+      xhr.onload = () => {
+        let data = null;
+        try { data = JSON.parse(xhr.responseText); } catch (_) { /* ignore */ }
+        if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+        else {
+          const err = new ApiError(xhr.status, (data && data.error) || `分片 ${index} 上传失败（${xhr.status}）`, data && data.code);
+          if (xhr.status === 401) showLogin(err.message);
+          reject(err);
+        }
+      };
+      xhr.onerror = () => reject(new ApiError(0, '网络错误', 'network'));
+      xhr.onabort = () => reject(new ApiError(0, '已取消', 'aborted'));
+      xhr.send(blob);
+    });
+  }
+
+  async function runUpload(task) {
+    const { file, dir } = task;
+    setTask(task, '准备中');
+    const init = await api('POST', '/api/upload/init', { dir: refOf(dir), fileName: file.name, fileSize: file.size, contentType: file.type || 'application/octet-stream' });
+    let uploaded = 0;
+    for (let i = 1; i <= init.totalPart; i++) {
+      if (task.cancelled) return;
+      const blob = file.slice((i - 1) * init.partSize, Math.min(i * init.partSize, file.size));
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await sendPart(task, init.session, i, blob, (loaded) => {
+            const pct = file.size ? Math.min(100, ((uploaded + loaded) / file.size) * 100) : 100;
+            task.bar.style.width = `${pct.toFixed(1)}%`;
+            setTask(task, `上传中 ${pct.toFixed(0)}%（分片 ${i}/${init.totalPart}）`);
+          });
+          break;
+        } catch (e) {
+          const retryable = e.status === 0 || e.status >= 500;
+          if (task.cancelled || !retryable || e.code === 'aborted' || attempt >= 2) throw e;
+          setTask(task, `分片 ${i} 失败，重试中…`);
+          await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+        }
+      }
+      uploaded += blob.size;
+    }
+    task.done = true;
+    task.bar.style.width = '100%';
+    setTask(task, '已完成', 'done');
+    task.el.querySelector('button')?.remove();
+    if (currentDir() && currentDir().id === dir.id) {
+      clearTimeout(uploads.reloadTimer);
+      uploads.reloadTimer = setTimeout(() => load(state.page), 600);
+    }
+  }
+
+  $('uploadBtn').onclick = () => $('fileInput').click();
+  $('fileInput').onchange = () => { const files = $('fileInput').files; enqueueUploads(files); $('fileInput').value = ''; };
+  $('uploadClose').onclick = () => { $('uploadPanel').hidden = true; };
+  let dragDepth = 0;
+  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  window.addEventListener('dragenter', (e) => { if (!state.user || !can('write') || !hasFiles(e)) return; dragDepth++; $('dropHint').hidden = false; });
+  window.addEventListener('dragleave', () => { if (dragDepth > 0 && --dragDepth === 0) $('dropHint').hidden = true; });
+  window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    $('dropHint').hidden = true;
+    if (state.user && !modalStack.length) enqueueUploads(e.dataTransfer.files);
+  });
+  document.addEventListener('paste', (e) => {
+    if (!state.user || modalStack.length || !e.clipboardData) return;
+    const files = Array.from(e.clipboardData.files || []);
+    if (files.length) { e.preventDefault(); enqueueUploads(files); }
+  });
+
+  // ------------------------------------------------------------------ user menu / account / resolve
+  $('userBtn').onclick = () => openMenu($('userBtn'), [
+    { label: '修改密码', onClick: changePassword },
+    { label: '退出所有设备', onClick: logoutAll },
+    '-',
+    { label: '退出登录', onClick: logout },
+  ]);
+
+  async function logout() {
+    try { await api('POST', '/api/auth/logout', {}, { allow401: true }); } catch (_) { /* ignore */ }
+    showLogin();
+  }
+  async function logoutAll() {
+    if (!(await confirmBox('将使你在所有设备上的登录全部失效，确定吗？'))) return;
+    try { await api('POST', '/api/me/logout-all', {}); } catch (e) { return fail(e); }
+    showLogin('已退出所有设备');
+  }
+  function changePassword() {
+    const oldPw = h('input', { type: 'password', autocomplete: 'current-password' });
+    const newPw = h('input', { type: 'password', autocomplete: 'new-password', minlength: 8 });
+    const again = h('input', { type: 'password', autocomplete: 'new-password' });
+    const err = h('div', { class: 'error-text' });
+    const m = modal({
+      title: '修改密码',
+      body: [h('label', { class: 'field', text: '原密码' }), oldPw, h('label', { class: 'field', text: '新密码（至少 8 位）' }), newPw, h('label', { class: 'field', text: '确认新密码' }), again, err],
+      foot: [h('button', { text: '取消', onclick: () => m.close() }), h('button', {
+        class: 'primary', text: '保存', onclick: async () => {
+          if (newPw.value !== again.value) { err.textContent = '两次输入的新密码不一致'; return; }
+          try {
+            await api('POST', '/api/me/password', { oldPassword: oldPw.value, newPassword: newPw.value });
+            m.close();
+            toast('密码已修改，其他设备的登录已失效');
+          } catch (e) { err.textContent = e.message; }
+        },
+      })],
+    });
+  }
+
+  $('accountBtn').onclick = async () => {
+    const body = h('div', { class: 'muted', text: '加载中…' });
+    modal({ title: '云盘容量', body });
+    try {
+      const d = await api('GET', '/api/account');
+      const pct = d.totalSize ? Math.min(100, (d.usedSize / d.totalSize) * 100) : 0;
+      const bar = h('div', { class: 'bar' });
+      bar.style.width = `${pct.toFixed(1)}%`;
+      body.replaceWith(h('div', null,
+        h('div', { text: `账号：${d.phone || '-'}` }),
+        h('div', { text: `已用 ${formatSize(d.usedSize)} / 共 ${formatSize(d.totalSize)}（${pct.toFixed(1)}%）` }),
+        h('div', { class: 'track' }, bar),
+        d.vipLevel ? h('div', { class: 'muted', text: `会员等级：${d.vipLevel}${d.expireTime ? `，到期：${d.expireTime}` : ''}` }) : null));
+    } catch (e) { body.textContent = e.message; body.className = 'error-text'; }
+  };
+
+  $('resolveBtn').onclick = () => {
+    const url = h('textarea', { placeholder: '粘贴沃盘分享链接，例如 https://pan.wo.cn/s/XXXX 提取码：ab12', maxlength: 2048 });
+    const code = h('input', { placeholder: '提取码（链接中已包含可不填）', maxlength: 16 });
+    const out = h('div');
+    const btn = h('button', { class: 'primary', text: '解析' });
+    btn.onclick = async () => {
+      btn.disabled = true;
+      out.replaceChildren();
+      try {
+        const d = await api('POST', '/api/resolve', { url: url.value, code: code.value });
+        out.append(h('div', { class: 'section-title', text: `${d.name}${d.packed ? '（打包下载）' : ''}` }), copyRow(d.url));
+      } catch (e) {
+        out.append(h('div', { class: 'error-text', text: e.message }));
+      } finally { btn.disabled = false; }
+    };
+    modal({ title: '沃盘直链解析', body: [url, h('label', { class: 'field', text: '提取码' }), code, out], foot: [btn] });
+  };
+
+  // ------------------------------------------------------------------ folder ACL
+  async function aclDialog(folder) {
+    const body = h('div', { class: 'muted', text: '加载中…' });
+    const m = modal({ title: `访问权限：${folder.name}`, body });
+    let users;
+    try { users = (await api('GET', '/api/admin/users')).users; } catch (e) { body.textContent = e.message; return; }
+    const allowed = new Set(folder.allowed || []);
+    const restrict = h('input', { type: 'checkbox', checked: !!folder.restricted });
+    const list = h('div', { class: 'check-list' });
+    for (const u of users.filter((x) => x.role !== 'admin')) {
+      const cb = h('input', { type: 'checkbox', checked: allowed.has(u.id), onchange: (e) => { if (e.target.checked) allowed.add(u.id); else allowed.delete(u.id); } });
+      list.append(h('label', null, cb, `${u.username}（${u.role === 'editor' ? '编辑' : '只读'}）`));
+    }
+    const sync = () => { list.hidden = !restrict.checked; };
+    restrict.onchange = sync;
+    sync();
+    body.replaceWith(h('div', null,
+      h('label', { class: 'check-list' }, h('span', null, restrict, ' 限制访问（仅管理员和下列用户可见、可进入）')),
+      h('div', { class: 'section-title', text: '允许访问的用户' }),
+      list,
+      h('div', { class: 'muted', text: '限制后，其他用户在列表中看不到该文件夹，也无法通过任何接口访问其中内容。修改会使所有用户已拿到的访问凭证失效。' })));
+    const foot = h('div', { class: 'modal-foot' }, h('button', { text: '取消', onclick: () => m.close() }), h('button', {
+      class: 'primary', text: '保存', onclick: async () => {
+        try {
+          if (restrict.checked) await api('PUT', '/api/admin/acl', { folder: refOf(folder), name: folder.name, allowed: [...allowed] });
+          else await api('DELETE', `/api/admin/acl/${encodeURIComponent(folder.id)}`);
+          m.close();
+          toast('已保存');
+          load(state.page);
+        } catch (e) { fail(e); }
+      },
+    }));
+    m.el.append(foot);
+  }
+
+  // ------------------------------------------------------------------ admin panel
+  $('adminBtn').onclick = () => {
+    const tabs = h('div', { class: 'tabs' });
+    const panel = h('div');
+    const m = modal({ title: '管理', body: [tabs, panel], cls: 'wide' });
+    const defs = [
+      ['用户', usersTab],
+      ['文件夹权限', aclTab],
+      ['云盘账号', wopanTab],
+      ['外链', linksTab],
+      ['审计日志', auditTab],
+    ];
+    const show = (i) => {
+      tabs.querySelectorAll('button').forEach((b, j) => b.classList.toggle('active', i === j));
+      panel.replaceChildren(h('div', { class: 'muted', text: '加载中…' }));
+      defs[i][1](panel, m).catch((e) => panel.replaceChildren(h('div', { class: 'error-text', text: e.message })));
+    };
+    defs.forEach(([label], i) => tabs.append(h('button', { class: 'small', text: label, onclick: () => show(i) })));
+    show(0);
+  };
+
+  const roleSelect = (value) => h('select', null, ...[['viewer', '只读'], ['editor', '编辑'], ['admin', '管理员']].map(([v, t]) => h('option', { value: v, text: t, selected: v === value })));
+
+  async function usersTab(panel) {
+    const { users } = await api('GET', '/api/admin/users');
+    const rerender = () => usersTab(panel).catch(fail);
+    const table = h('table', { class: 'grid' }, h('thead', null, h('tr', null, ...['用户名', '角色', '根目录', '状态', '最近登录', '操作'].map((t) => h('th', { text: t })))));
+    const tbody = h('tbody');
+    for (const u of users) {
+      const self = u.id === state.user.id;
+      const role = roleSelect(u.role);
+      role.disabled = self;
+      role.onchange = async () => {
+        try { await api('PATCH', `/api/admin/users/${u.id}`, { role: role.value }); toast('角色已更新'); } catch (e) { fail(e); role.value = u.role; }
+      };
+      const rootBtn = h('button', {
+        class: 'small', text: '更改', onclick: async () => {
+          const f = await pickFolder({ title: `设置 ${u.username} 的根目录`, okText: '设为根目录' });
+          if (!f) return;
+          try {
+            await api('PATCH', `/api/admin/users/${u.id}`, { root: f.id === '0' ? 'all' : { ...refOf(f), name: f.name } });
+            toast('根目录已更新');
+            rerender();
+          } catch (e) { fail(e); }
+        },
+      });
+      const ops = h('div', { class: 'ops' },
+        h('button', {
+          class: 'small', text: '重置密码', onclick: async () => {
+            const pw = await promptText({ title: `重置 ${u.username} 的密码`, label: '新密码（至少 8 位）', type: 'password' });
+            if (!pw) return;
+            try { await api('PATCH', `/api/admin/users/${u.id}`, { password: pw }); toast('密码已重置，该用户需重新登录'); } catch (e) { fail(e); }
+          },
+        }),
+        h('button', { class: 'small', text: '踢下线', onclick: async () => { try { await api('POST', `/api/admin/users/${u.id}/revoke`, {}); toast('已使该用户所有会话失效'); } catch (e) { fail(e); } } }),
+        self ? null : h('button', { class: 'small', text: u.disabled ? '启用' : '禁用', onclick: async () => { try { await api('PATCH', `/api/admin/users/${u.id}`, { disabled: !u.disabled }); rerender(); } catch (e) { fail(e); } } }),
+        self ? null : h('button', {
+          class: 'small danger', text: '删除', onclick: async () => {
+            if (!(await confirmBox(`确定删除用户「${u.username}」？`, { danger: true, ok: '删除' }))) return;
+            try { await api('DELETE', `/api/admin/users/${u.id}`); rerender(); } catch (e) { fail(e); }
+          },
+        }));
+      tbody.append(h('tr', null,
+        h('td', { text: u.username + (self ? '（我）' : '') }),
+        h('td', null, role),
+        h('td', null, h('span', { text: `${u.rootName} ` }), rootBtn),
+        h('td', null, h('span', { class: `status-pill ${u.disabled ? 'bad' : 'ok'}`, text: u.disabled ? '已禁用' : '正常' })),
+        h('td', { class: 'muted', text: u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString('zh-CN', { hour12: false }) : '从未' }),
+        h('td', null, ops)));
+    }
+    table.append(tbody);
+
+    const name = h('input', { placeholder: '字母/数字/._-', maxlength: 32 });
+    const pw = h('input', { type: 'password', placeholder: '至少 8 位', autocomplete: 'new-password' });
+    const role = roleSelect('viewer');
+    let root = null;
+    const rootLabel = h('span', { class: 'muted', text: '全部文件' });
+    const create = h('button', { class: 'primary', text: '创建用户' });
+    create.onclick = async () => {
+      create.disabled = true;
+      try {
+        await api('POST', '/api/admin/users', { username: name.value.trim(), password: pw.value, role: role.value, ...(root ? { root } : {}) });
+        toast('用户已创建');
+        rerender();
+      } catch (e) { fail(e); } finally { create.disabled = false; }
+    };
+    panel.replaceChildren(
+      table,
+      h('div', { class: 'section-title', text: '新建用户' }),
+      h('div', { class: 'form-grid' },
+        h('div', null, h('label', { class: 'field', text: '用户名' }), name),
+        h('div', null, h('label', { class: 'field', text: '初始密码' }), pw),
+        h('div', null, h('label', { class: 'field', text: '角色' }), role),
+        h('div', null, h('label', { class: 'field', text: '根目录' }), h('div', null, rootLabel, ' ', h('button', {
+          class: 'small', text: '选择', onclick: async () => {
+            const f = await pickFolder({ title: '选择根目录', okText: '设为根目录' });
+            if (!f) return;
+            root = f.id === '0' ? null : { ...refOf(f), name: f.name };
+            rootLabel.textContent = f.name;
+          },
+        }))),
+        create),
+      h('div', { class: 'muted', text: '只读：浏览/预览/下载；编辑：另可上传、新建、重命名、移动、复制、删除、分享；管理员：全部权限。用户只能看到其根目录及以下内容。' }));
+  }
+
+  async function aclTab(panel) {
+    const [{ entries }, { users }] = await Promise.all([api('GET', '/api/admin/acl'), api('GET', '/api/admin/users')]);
+    const nameOf = new Map(users.map((u) => [u.id, u.username]));
+    const table = h('table', { class: 'grid' }, h('thead', null, h('tr', null, ...['文件夹', 'ID', '允许的用户', '操作'].map((t) => h('th', { text: t })))));
+    const tbody = h('tbody');
+    for (const e of entries) {
+      tbody.append(h('tr', null,
+        h('td', { text: e.name || '-' }),
+        h('td', { class: 'muted', text: e.folderId }),
+        h('td', { text: e.allowed.length ? e.allowed.map((id) => nameOf.get(id) || id).join('、') : '仅管理员' }),
+        h('td', null, h('button', {
+          class: 'small', text: '解除限制', onclick: async () => {
+            try { await api('DELETE', `/api/admin/acl/${encodeURIComponent(e.folderId)}`); aclTab(panel).catch(fail); load(state.page); } catch (err) { fail(err); }
+          },
+        }))));
+    }
+    if (!entries.length) tbody.append(h('tr', null, h('td', { colspan: 4, class: 'empty', text: '没有受限文件夹' })));
+    table.append(tbody);
+    panel.replaceChildren(table, h('div', { class: 'muted', text: '在文件列表中对文件夹点「更多 → 访问权限…」即可设置限制。' }));
+  }
+
+  async function wopanTab(panel) {
+    const s = await api('GET', '/api/admin/wopan');
+    const phone = h('input', { placeholder: '11 位手机号', maxlength: 11, inputmode: 'numeric' });
+    const code = h('input', { placeholder: '短信验证码', maxlength: 8, inputmode: 'numeric' });
+    const send = h('button', { text: '发送验证码' });
+    send.onclick = async () => {
+      send.disabled = true;
+      try {
+        await api('POST', '/api/admin/wopan/sms', { phone: phone.value.trim() });
+        toast('验证码已发送');
+        let left = 60;
+        const t = setInterval(() => { send.textContent = `${--left}s`; if (left <= 0) { clearInterval(t); send.textContent = '发送验证码'; send.disabled = false; } }, 1000);
+      } catch (e) { fail(e); send.disabled = false; }
+    };
+    const login = h('button', { class: 'primary', text: '登录云盘' });
+    login.onclick = async () => {
+      login.disabled = true;
+      try {
+        await api('POST', '/api/admin/wopan/login', { phone: phone.value.trim(), code: code.value.trim() });
+        toast('云盘登录成功');
+        wopanTab(panel).catch(fail);
+        load(0);
+      } catch (e) { fail(e); } finally { login.disabled = false; }
+    };
+    const refresh = h('button', { text: '手动刷新令牌', disabled: !s.canRefresh });
+    refresh.onclick = async () => {
+      refresh.disabled = true;
+      try { await api('POST', '/api/admin/wopan/refresh', {}); toast('令牌已刷新'); wopanTab(panel).catch(fail); } catch (e) { fail(e); refresh.disabled = false; }
+    };
+    const src = { env: '环境变量', sms_login: '短信登录', refresh: '自动刷新' }[s.source] || s.source || '-';
+    panel.replaceChildren(
+      h('div', null, '状态：', h('span', { class: `status-pill ${s.configured ? 'ok' : 'bad'}`, text: s.configured ? '已登录' : '未登录' })),
+      s.configured ? h('div', { class: 'muted', text: `令牌来源：${src}，更新时间：${s.updatedAt ? new Date(s.updatedAt).toLocaleString('zh-CN', { hour12: false }) : '-'}` }) : null,
+      h('div', { class: 'section-title', text: '短信登录（令牌只保存在服务端，不会返回到浏览器）' }),
+      h('div', { class: 'form-grid' }, h('div', null, h('label', { class: 'field', text: '手机号' }), phone), send, h('div', null, h('label', { class: 'field', text: '验证码' }), code), login),
+      h('div', { class: 'section-title', text: '令牌维护' }),
+      refresh,
+      h('div', { class: 'muted', text: '令牌过期时系统会自动刷新；多人同时访问也只会刷新一次。' }));
+  }
+
+  async function linksTab(panel) {
+    const btn = h('button', { class: 'danger', text: '吊销全部文件床链接' });
+    btn.onclick = async () => {
+      if (!(await confirmBox('所有已生成的文件床链接将立即失效（新生成的不受影响），确定吗？', { danger: true, ok: '吊销' }))) return;
+      try { await api('POST', '/api/admin/links/revoke-all', {}); toast('已吊销全部文件床链接'); } catch (e) { fail(e); }
+    };
+    panel.replaceChildren(
+      h('div', { class: 'muted', text: '文件床链接经过签名，可设置有效期；创建者被禁用、删除或失去分享权限时，其链接自动失效。' }),
+      h('div', { class: 'section-title', text: '紧急处置' }),
+      btn);
+  }
+
+  async function auditTab(panel) {
+    const table = h('table', { class: 'grid' }, h('thead', null, h('tr', null, ...['时间', '用户', '操作', '对象', 'IP', '结果'].map((t) => h('th', { text: t })))));
+    const tbody = h('tbody');
+    table.append(tbody);
+    let before = 0;
+    const more = h('button', { class: 'small', text: '加载更多' });
+    const loadMore = async () => {
+      more.disabled = true;
+      try {
+        const { entries } = await api('GET', `/api/admin/audit?limit=100${before ? `&before=${before}` : ''}`);
+        for (const e of entries) {
+          tbody.append(h('tr', null,
+            h('td', { class: 'muted', text: new Date(e.ts).toLocaleString('zh-CN', { hour12: false }) }),
+            h('td', { text: e.username || '-' }),
+            h('td', { text: e.action }),
+            h('td', { text: e.target + (e.detail ? ` (${e.detail})` : ''), title: e.target }),
+            h('td', { class: 'muted', text: e.ip }),
+            h('td', null, h('span', { class: `status-pill ${e.ok ? 'ok' : 'bad'}`, text: e.ok ? '成功' : '失败' }))));
+          before = e.id;
+        }
+        more.hidden = entries.length < 100;
+      } catch (e) { fail(e); } finally { more.disabled = false; }
+    };
+    more.onclick = loadMore;
+    panel.replaceChildren(table, more);
+    await loadMore();
+  }
+
+  // ------------------------------------------------------------------ start
+  boot();
+})();

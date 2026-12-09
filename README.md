@@ -1,161 +1,126 @@
 ﻿# wopan-worker
 
-参考 `OpenListTeam/OpenList` 与 `OpenListTeam/wopan-sdk-go` 移植的 Cloudflare Workers 版联通云盘（沃盘）文件服务，自带一个中文 Web 管理页面。
+基于 `OpenListTeam/wopan-sdk-go` 协议移植的 Cloudflare Workers 版联通云盘（沃盘）文件服务，自带中文 Web 界面。
+支持多用户同时浏览、上传、下载，按角色和文件夹控制权限，并带完整的安全测试。
 
-## 功能
+## 架构
 
-- **文件管理**：列目录、分页、新建目录、重命名、移动、复制、删除
-- **上传**：浏览器端分片上传（`/api/upload/init` + `/api/upload/part`），以及服务端 multipart / 流式上传
-- **下载**：
-  - `/api/download`：302 跳转联通云盘直链（不经 Worker 转发）
-  - `/api/view`：Worker 流式预览（图片/音视频/文本等）
-  - `/api/proxy-download`：Worker 流式下载（附件）
-  - `/api/direct`：返回原始直链及签名后的「文件床」链接
-- **文件床（file bed）**：`/api/bed` 用 `md5(fid + SIGN_PARAM)` 签名，生成可分享的稳定下载/预览链接
-- **分享**：
-  - 单文件分享（生成分享链接 + 提取码）
-  - 批量分享（多文件/文件夹，返回分享链接 + zip 打包直链）
-  - zip 打包直链 `/api/pack-url`、打包下载 `/api/download-zip`
-- **沃盘直链解析**：粘贴沃盘分享短链（形如 `https://pan.wo.cn/s/XXXX`）即可自动解析出下载直链，无需手动输入提取码；多文件分享返回打包直链
-- **云盘登录**：手机号 + 短信验证码在线登录并刷新云盘令牌（**仅管理员可用**，见「访问控制」）
+```
+浏览器 ──HttpOnly Cookie──▶ Worker（无状态，可水平扩展）
+                              │  每个文件/文件夹附带 HMAC 访问凭证（cap）
+                              │  上传会话、外链、打包链接均为签名令牌
+                              ├──▶ ControlPlane Durable Object（SQLite，强一致）
+                              │      用户/密码哈希、文件夹权限、云盘令牌（单飞刷新）、限流、审计日志
+                              └──▶ 联通云盘（wohome / api-user / upload2C）
+```
 
-## 安装与运行
+| 目录 | 说明 |
+| --- | --- |
+| `src/wopan/` | **wopan 核心**：`protocol.ts`（加密、签名、dispatcher 调用、刷新/短信登录）、`client.ts`（文件操作、分片上传）、`share.ts`（分享链接解析，含 SSRF 防护） |
+| `src/auth/` | HKDF 密钥派生、签名令牌、PBKDF2 密码哈希、会话与 CSRF、访问凭证（cap） |
+| `src/control/` | `ControlPlane` Durable Object 及 Worker 侧带缓存的访问封装 |
+| `src/routes/` | API 路由：认证、文件、传输（上传/下载/外链/打包）、分享、管理 |
+| `public/` | 前端（纯 DOM API，无 innerHTML）、`_headers`（CSP 等安全头） |
+| `test/` | mock 沃盘上游 + 安全/并发测试 |
+
+## 角色与权限
+
+| 角色 | 权限 |
+| --- | --- |
+| 只读 `viewer` | 浏览、预览、下载、打包下载、解析分享链接 |
+| 编辑 `editor` | 另可上传、新建、重命名、移动、复制、删除、生成分享/文件床/直链 |
+| 管理员 `admin` | 全部权限 + 用户管理、文件夹权限、云盘登录、审计日志、吊销外链 |
+
+- **根目录限定**：每个用户可被限定在某个文件夹子树内，看不到也访问不了子树之外的内容。
+- **受限文件夹**：管理员可把文件夹设为仅管理员和指定用户可见。其他人在列表中看不到它，也无法通过任何接口访问其中内容。
+
+## 安全设计
+
+- **会话**：HttpOnly + SameSite=Strict Cookie（HTTPS 下加 Secure），HMAC 签名，默认 12 小时。改密码、禁用账号、改根目录、“退出所有设备”都会让旧会话失效。
+- **CSRF**：Cookie 会话的写操作必须带 `X-Wopan-Request: 1` 头，并校验 Origin 和 Sec-Fetch-Site。登录接口也做同样校验。不响应 CORS。
+- **防越权（IDOR）**：服务端返回的每个 id 都附带 cap = HMAC(用户, 根目录, ACL 版本, id, fid, 类型, 过期时间)，所有操作都必须回传有效的 cap。猜测或复用别人的 id 无效；修改文件夹权限后，所有旧 cap 立即作废。
+- **密码**：PBKDF2-SHA256（默认 10 万次）。同一账号连续 5 次失败锁定 15 分钟，单个 IP 30 次失败锁定。登录失败时统一提示，防止用户名枚举。
+- **上传**：初始化时由服务端签发上传会话（绑定用户、目标目录、文件名、大小），分片大小严格校验，客户端无法篡改目标目录。
+- **预览**：只对白名单类型内联展示；HTML/SVG/脚本一律按纯文本输出，并附加 `CSP: sandbox` 和 `nosniff`；不透传上游的 Set-Cookie 等响应头。
+- **文件床链接**：HMAC 签名，可设有效期。创建者被禁用、删除或失去分享权限时自动失效；管理员可一键吊销全部链接。旧版 md5 链接已停用。
+- **云盘令牌**：只保存在 Durable Object 中，从不返回给浏览器。过期时多个请求并发也只会刷新一次。沃盘每次刷新都会轮换 refresh token，并发刷新会互相作废，单飞刷新避免了这个问题。
+- **SSRF**：分享短链解析只会访问 `https://pan.wo.cn/s/...`。
+- **输入**：JSON 请求体上限 64KB，id 和文件名格式严格校验，上游错误不原样回显。
+- **审计**：登录、上传、删除、移动、分享、权限变更等操作都会写入审计日志（保留最近 2 万条）。
+
+## 本地开发
 
 ```bash
 npm install
-npm run dev        # 本地开发（wrangler dev，默认 http://127.0.0.1:8787）
-npm run deploy     # 部署到 Cloudflare Workers
-npm run typecheck  # 类型检查
+cp .dev.vars.example .dev.vars   # 填写 APP_SECRET（>=32 字符）和 ADMIN_PASSWORD（>=12 位）
+npm run dev                      # http://127.0.0.1:8787，用 ADMIN_USERNAME / ADMIN_PASSWORD 登录
 ```
 
-## 配置
+登录后可以在“管理 → 云盘账号”中用手机号和短信验证码登录联通云盘，也可以在 `.dev.vars` 中预先填入 `WOPAN_ACCESS_TOKEN` / `WOPAN_REFRESH_TOKEN`。
 
-生产环境用 `wrangler secret`，本地开发用 `.dev.vars`（已在 `.gitignore` 中，请勿提交）。
-
-### 必需
-
-| 变量 | 说明                                                                             |
-| --- |--------------------------------------------------------------------------------|
-| `APP_TOKEN` | Worker 访问密码，**逗号分隔的数组**，第一个为管理员（见「访问控制」）                                       |
-| `SIGN_PARAM` | 文件床签名密钥。**未配置时 `/api/bed` 会直接返回 500**，不允许空值                                    |
-| `WOPAN_ACCESS_TOKEN` | 联通云盘 access token，参考 https://doc.oplist.org/guide/drivers/wopan 获取             |
-| `WOPAN_REFRESH_TOKEN` | 联通云盘 refresh token（用于自动/手动刷新），参考 https://doc.oplist.org/guide/drivers/wopan 获取 |
-WOPAN_ACCESS_TOKEN 和 WOPAN_REFRESH_TOKEN 也可在界面上登录自动获取
-
-### 可选
-
-| 变量 | 默认 | 说明 |
-| --- | --- | --- |
-| `WOPAN_BASE_URL` | `https://panservice.mail.wo.cn` | 云盘接口域名 |
-| `WOPAN_ZONE_URL` | `https://tjupload.pan.wo.cn` | 上传域名（等于默认值时仍会动态发现） |
-| `WOPAN_SPACE_TYPE` | `0` | `0`=个人空间，`1`=家庭空间 |
-| `WOPAN_FAMILY_ID` | 空 | 家庭空间 ID（`WOPAN_SPACE_TYPE=1` 时必填） |
-| `TOKEN_KV` | — | KV 绑定，用于持久化在线登录/刷新得到的云盘令牌 |
-
-配置示例：
+**离线联调（不连真实云盘）**：
 
 ```bash
-wrangler secret put APP_TOKEN            # 例如：admin-pass,guest-pass
-wrangler secret put SIGN_PARAM
-wrangler secret put WOPAN_ACCESS_TOKEN
-wrangler secret put WOPAN_REFRESH_TOKEN
+npm run mock       # 终端 1：mock 沃盘上游 http://127.0.0.1:9931（短信验证码 246810）
+npm run dev:mock   # 终端 2：Worker 指向 mock，http://127.0.0.1:8790
 ```
 
-本地 `.dev.vars` 示例：
+## 测试
 
-```
-APP_TOKEN=admin-pass,guest-pass
-SIGN_PARAM=your-bed-sign
-WOPAN_ACCESS_TOKEN=xxxxxxxx
-WOPAN_REFRESH_TOKEN=xxxxxxxx
+```bash
+npm run typecheck
+npm test          # 启动真实 workerd + Durable Object + mock 上游，运行 40 项安全/并发测试
 ```
 
-> 修改 `.dev.vars` 后需要重启 `wrangler dev` 才会生效。
+测试覆盖：未登录访问全部接口、用户名枚举、暴力破解锁定、会话篡改/伪造/过期、会话吊销、CSRF/CORS、角色权限、cap 伪造/跨用户复用/篡改 id 和 fid、受限文件夹与根目录限定、ACL 变更后凭证失效、上传会话篡改/跨用户/分片大小、文件名注入、HTML/SVG 预览 XSS、上游响应头泄露、Range 透传、外链签名/过期/吊销、SSRF、请求体限制、令牌不外泄、手机号打码、审计日志，以及多人并发下令牌只刷新一次、并发上传数据完整、并发下载。
 
-## 访问控制
+## 部署到 Cloudflare
 
-- `APP_TOKEN` 是逗号分隔的令牌数组，例如 `admin-pass,guest-pass,...`。
-- **数组第一个元素为管理员**，其余为普通用户。
-- 所有 `/api/*` 业务接口只要令牌在数组内即可访问（`Authorization: Bearer <token>`，或部分接口用 `?auth=<token>`）。
-- **云盘登录相关接口（`/api/login/send-code`、`/api/login/verify`）仅管理员可用**，非管理员返回 403。
-- 前端页面：只有当填写的访问密码等于管理员密码时，才显示「云盘登录」按钮。
-- 清空或填写错误密码时，前端会提示 401 未授权并清空文件列表。
+```bash
+npx wrangler login
+npx wrangler secret put APP_SECRET        # openssl rand -hex 32
+npx wrangler secret put ADMIN_PASSWORD    # >= 12 位
+# 可选：npx wrangler secret put WOPAN_ACCESS_TOKEN / WOPAN_REFRESH_TOKEN
+npm run deploy                            # 先 typecheck + 测试，再 wrangler deploy（会自动创建 Durable Object）
+```
 
-## 接口一览
+可选变量见 `wrangler.toml`：`WOPAN_SPACE_TYPE`、`WOPAN_FAMILY_ID`、`SESSION_TTL_HOURS`、`BED_LINK_TTL_DAYS`、`MAX_UPLOAD_BYTES`、`PBKDF2_ITERATIONS`。
 
-除特别说明外，均需 `Authorization: Bearer <APP_TOKEN>`。
+- **忘记管理员密码**：修改 `ADMIN_PASSWORD` secret 后重新部署，管理员账号的密码会被重置，并强制退出所有会话。
+- **轮换 `APP_SECRET`**：所有会话、cap、上传会话、文件床链接都会立即失效。
 
-### 公开 / 特殊鉴权
+## 从旧版迁移
 
-| 方法 | 路径 | 鉴权 | 说明 |
+- `APP_TOKEN` / `SIGN_PARAM` 已移除，改为账号体系：用 `ADMIN_PASSWORD` 登录后在“管理 → 用户”中创建账号。
+- 旧版 `/api/bed?fid=&sign=` 文件床链接返回 410，需要重新生成（新格式为 `/b/<签名令牌>`）。
+- 不再使用 `TOKEN_KV`，云盘令牌改存在 Durable Object 中。部署后请重新短信登录一次，或者设置 `WOPAN_*` secret。
+- API 改为基于 cap：先 `GET /api/me` 拿到根目录的 cap，再 `GET /api/list?id=&fid=&cap=` 逐级获取子项及其 cap。
+
+## API 概览
+
+除 `/api/auth/login` 和 `/b/<token>` 外均需登录。Cookie 会话的写操作必须带 `X-Wopan-Request: 1`。脚本可以在登录时传 `{"bearer": true}` 获取 Bearer 令牌。item 引用格式为 `{ id, fid, type, cap }`。
+
+| 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
-| GET | `/` | 无 | Web 管理页面 |
-| GET | `/api/bed?fid=&sign=[&name=&mode=proxy]` | 签名 | 文件床，`sign=md5(fid+SIGN_PARAM)`；`mode=proxy` 走 Worker 流式，否则 302 直链 |
-| GET | `/api/login/status` | Bearer | 返回 `{ configured, admin }` |
-| POST | `/api/login/send-code` | **管理员** | 发送短信验证码，body `{ phone }` |
-| POST | `/api/login/verify` | **管理员** | 校验验证码并保存云盘令牌，body `{ phone, code }`，仅返回 `{ ok: true }` |
+| POST | `/api/auth/login` | — | `{ username, password, bearer? }` |
+| POST | `/api/auth/logout` | 登录 | 退出 |
+| GET | `/api/me` | 登录 | 当前用户 + 根目录 cap |
+| POST | `/api/me/password` · `/api/me/logout-all` | 登录 | 修改密码 · 退出所有设备 |
+| GET | `/api/list?id&fid&cap&page&pageSize` | read | 列目录（子项带 cap） |
+| POST | `/api/mkdir` · `/api/rename` · `/api/delete` · `/api/move` · `/api/copy` | write | 文件管理 |
+| POST | `/api/upload/init` → `/api/upload/part?part=N` | write | 分片上传（请求头 `X-Upload-Session`，请求体为分片字节） |
+| PUT | `/api/upload?id&fid&cap&name` | write | 流式上传（需要 Content-Length） |
+| GET | `/api/file/view` · `/api/file/download[?mode=proxy]` | read | 沙箱预览 · 302 直链/代理下载 |
+| POST | `/api/pack` → GET `/api/pack/download?t=` | read | 打包 zip |
+| POST | `/api/share` · `/api/links` · `/api/file/direct` | share | 沃盘分享 · 文件床链接 · 临时直链 |
+| GET | `/b/<token>[?mode=proxy\|download]` | 签名 | 文件床 |
+| POST | `/api/resolve` | read | 解析沃盘分享链接（每人每分钟 20 次） |
+| GET | `/api/account` | read | 云盘容量 |
+| * | `/api/admin/users[/:id[/revoke]]` · `/api/admin/acl[/:folderId]` · `/api/admin/wopan[/sms\|/login\|/refresh]` · `/api/admin/audit` · `/api/admin/links/revoke-all` | admin | 管理 |
 
-### 文件管理
+## 已知限制
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/api/list?parentId=0&page=0&pageSize=50` | 列目录（根目录 `parentId=0`） |
-| POST | `/api/mkdir?parentId=&name=` | 新建目录 |
-| POST | `/api/rename?fid=&name=&type=` | 重命名（`type` 1=文件 0=目录） |
-| POST | `/api/delete` | 删除，body `{ dirList, fileList }` |
-| POST | `/api/move` | 移动，body `{ targetDirId, dirList, fileList }` |
-| POST | `/api/copy` | 复制，body `{ targetDirId, dirList, fileList }` |
-
-### 上传
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| POST | `/api/upload/init` | 创建分片上传会话，body `{ directoryId, fileName, fileSize }` |
-| POST | `/api/upload/part` | 上传单个分片（multipart form） |
-| PUT | `/api/upload?directoryId=&name=` | 流式上传（请求体为文件内容） |
-| POST | `/api/upload?directoryId=` | multipart 表单上传（`files` 字段，可多文件） |
-
-### 下载 / 预览
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/api/download?fid=&name=` | 302 跳转联通云盘直链 |
-| GET | `/api/view?fid=&name=` | Worker 流式预览 |
-| GET | `/api/proxy-download?fid=&name=` | Worker 流式下载（附件） |
-| GET | `/api/direct?fid=` | 返回单个直链 |
-| POST | `/api/direct` | body `{ fids: [] }`，返回直链 + 文件床链接 |
-
-### 分享 / 打包
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| POST | `/api/share` | 分享，body `{ items:[{id,type}], days }` 或 query `fid,type,days` |
-| POST | `/api/pack-url` | 返回 zip 打包直链 |
-| POST | `/api/download-zip` | Worker 流式下载 zip 打包 |
-| POST | `/api/resolve` | 解析沃盘分享链接，body `{ url[, code] }`，返回 `{ url, name, packed }` |
-
-### 账号 / 令牌
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/api/detail` | 账号信息（手机号、容量、VIP 等） |
-| POST | `/api/refresh` | 手动刷新云盘 access token |
-
-## 令牌刷新
-
-移植自 wopan-sdk-go 的 `AppRefreshToken`：当 wohome 接口返回 `RSP_CODE=9999` 时会自动用 refresh token 换取新 access token 并重试一次；也可 `POST /api/refresh` 手动刷新。
-
-- 若绑定了 `TOKEN_KV`，新令牌会写入 KV 持久化。
-- 未绑定 KV 时，刷新只在本次进程内存生效，需要手动更新 Cloudflare secret 或本地 `.dev.vars`。
-
-## 安全说明
-
-- `SIGN_PARAM` 未配置时 `/api/bed` 拒绝服务（返回 500），避免以空密钥被枚举下载。
-- `/api/login/verify` 不再向前端返回云盘 access/refresh token，令牌只写入 KV。
-- Worker 流式转发（`/api/view`、`/api/proxy-download`、`/api/download-zip`、`/api/bed?mode=proxy`）对上游响应头做白名单，仅透传 `Content-Type/Length/Range/Accept-Ranges/Last-Modified/ETag`。
-- 页面统一使用 `no-referrer`，直链跳转不携带 Referer。
-
-## 说明与限制
-
-联通云盘接口按 `fid` 和 `directoryId` 操作，而非 `/a/b.txt` 路径，因此没有路径解析：先 `/api/list` 拿到 ID，再进行上传/下载/分享等操作。上传按 8MB 分片，超大文件建议使用浏览器端分片接口。
-
+- Worker 实例内对用户状态缓存最多 30 秒、对 ACL 最多 15 秒。在发起修改的实例上立即生效，其他实例最多延迟这么久。
+- 沃盘返回的下载直链本身是无鉴权的临时链接，拿到直链的人在其有效期内都能下载。沃盘“分享链接”是公开分享。
+- 免费计划的 Worker 单次请求 CPU 上限为 10ms。密码哈希在 Durable Object 中进行；如果登录时遇到 CPU 超限，可以调低 `PBKDF2_ITERATIONS`（最低 1 万）。
+- 单个分片 8MB，受 Workers 请求体上限（免费/专业计划 100MB）约束，与文件总大小无关。

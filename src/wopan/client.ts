@@ -1,0 +1,328 @@
+/**
+ * WopanClient: high-level wopan operations on top of the protocol layer.
+ * Stateless apart from small per-isolate caches; access tokens come from a TokenSource
+ * so that concurrent requests across isolates share one refresh (see control/do.ts).
+ */
+import { HttpError } from "../http";
+import { randomHex } from "../util/encoding";
+import {
+  APP_ID,
+  CHANNEL_WOCLOUD,
+  CLIENT_ID,
+  PART_SIZE,
+  WopanTokenExpired,
+  callApiUser,
+  callWoHome,
+  commonHeaders,
+  encryptWithKey,
+  fileType,
+  formatBatchNo,
+  pickString,
+  tokenKey,
+  type JsonObject,
+  type JsonValue,
+} from "./protocol";
+
+export interface TokenSource {
+  /** Returns the current access token (may be cached). */
+  get(): Promise<string>;
+  /** Called with the token that was rejected; returns a fresh one. Implementations must single-flight. */
+  refresh(stale: string): Promise<string>;
+}
+
+export interface WopanConfig {
+  baseUrl: string;
+  /** Explicit upload host; when undefined the host is discovered via GetZoneInfo. */
+  zoneUrl?: string;
+  defaultZoneUrl: string;
+  spaceType: string;
+  familyId: string;
+}
+
+export interface WopanItem {
+  id: string;
+  fid: string;
+  name: string;
+  type: number; // 0 = directory, 1 = file
+  size: number;
+  fileType: string;
+  createTime: string;
+}
+
+export interface UploadPartInput {
+  directoryId: string;
+  fileName: string;
+  fileSize: number;
+  uniqueId: string;
+  totalPart: number;
+  batchNo: string;
+  partIndex: number;
+  data: Uint8Array;
+  contentType: string;
+}
+
+const UPLOAD_RETRY_TIMES = 2;
+const zoneCache = new Map<string, Promise<string>>();
+const familyCache = new Map<string, Promise<string>>();
+
+export class WopanClient {
+  constructor(private readonly config: WopanConfig, private readonly tokens: TokenSource) {}
+
+  /** Runs `fn` with an access token, refreshing once on expiry. */
+  private async withToken<T>(fn: (token: string) => Promise<T>): Promise<T> {
+    const token = await this.tokens.get();
+    try {
+      return await fn(token);
+    } catch (error) {
+      if (!(error instanceof WopanTokenExpired)) throw error;
+      const fresh = await this.tokens.refresh(token);
+      try {
+        return await fn(fresh);
+      } catch (retryError) {
+        if (retryError instanceof WopanTokenExpired) throw new HttpError(502, "云盘令牌已失效，请管理员重新登录云盘", "wopan_token_invalid");
+        throw retryError;
+      }
+    }
+  }
+
+  private woHome(key: string, param: JsonObject | ((token: string) => Promise<JsonObject>), bodyExtra?: JsonObject): Promise<JsonValue> {
+    return this.withToken(async (accessToken) => {
+      const p = typeof param === "function" ? await param(accessToken) : param;
+      return callWoHome({ baseUrl: this.config.baseUrl, accessToken, key, param: p, bodyExtra });
+    });
+  }
+
+  private async familyId(accessToken: string): Promise<string> {
+    if (this.config.spaceType === "1") return this.config.familyId;
+    const cacheKey = `${this.config.baseUrl}|${tokenKey(accessToken)}`;
+    let pending = familyCache.get(cacheKey);
+    if (!pending) {
+      pending = callWoHome({ baseUrl: this.config.baseUrl, accessToken, key: "FamilyUserCurrentEncode", param: { clientId: CLIENT_ID } }).then((data) => {
+        const obj = (data || {}) as JsonObject;
+        return String(obj.defaultHomeId ?? "");
+      });
+      familyCache.set(cacheKey, pending);
+      pending.catch(() => familyCache.delete(cacheKey));
+      if (familyCache.size > 16) familyCache.delete(familyCache.keys().next().value as string);
+    }
+    return pending;
+  }
+
+  async list(parentDirectoryId: string, pageNum: number, pageSize: number, sortRule = 0): Promise<WopanItem[]> {
+    const param: JsonObject = { spaceType: this.config.spaceType, parentDirectoryId, pageNum, pageSize, sortRule, clientId: CLIENT_ID };
+    if (this.config.spaceType === "1") param.familyId = this.config.familyId;
+    const data = (await this.woHome("QueryAllFiles", param)) as JsonObject | null;
+    const files = Array.isArray(data?.files) ? (data!.files as JsonObject[]) : [];
+    return files.map(normalizeItem).filter((x): x is WopanItem => x !== null);
+  }
+
+  mkdir(parentDirectoryId: string, directoryName: string): Promise<JsonValue> {
+    return this.woHome("CreateDirectory", async (t) => ({
+      spaceType: this.config.spaceType,
+      familyId: await this.familyId(t),
+      parentDirectoryId,
+      directoryName,
+      clientId: CLIENT_ID,
+    }));
+  }
+
+  rename(id: string, name: string, type: number): Promise<JsonValue> {
+    return this.woHome("RenameFileOrDirectory", async (t) => ({
+      spaceType: this.config.spaceType,
+      type,
+      fileType: type === 0 ? "0" : fileType(name),
+      id,
+      name,
+      clientId: CLIENT_ID,
+      familyId: await this.familyId(t),
+    }));
+  }
+
+  delete(dirList: string[], fileList: string[]): Promise<JsonValue> {
+    return this.woHome("DeleteFile", async (t) => ({
+      spaceType: this.config.spaceType,
+      vipLevel: "0",
+      dirList,
+      fileList,
+      clientId: CLIENT_ID,
+      familyId: await this.familyId(t),
+    }));
+  }
+
+  move(targetDirId: string, dirList: string[], fileList: string[]): Promise<JsonValue> {
+    return this.moveOrCopy("MoveFile", targetDirId, dirList, fileList);
+  }
+
+  copy(targetDirId: string, dirList: string[], fileList: string[]): Promise<JsonValue> {
+    return this.moveOrCopy("CopyFile", targetDirId, dirList, fileList);
+  }
+
+  private moveOrCopy(key: string, targetDirId: string, dirList: string[], fileList: string[]): Promise<JsonValue> {
+    return this.woHome(key, async (t) => {
+      const familyId = await this.familyId(t);
+      return {
+        targetDirId,
+        sourceType: this.config.spaceType,
+        targetType: this.config.spaceType,
+        dirList,
+        fileList,
+        secret: false,
+        clientId: CLIENT_ID,
+        fromFamilyId: familyId,
+        familyId,
+      };
+    });
+  }
+
+  async share(fileIds: string[], folderIds: string[], days: number): Promise<{ url?: string; code?: string; raw: JsonValue }> {
+    const permanent = days <= 0;
+    const data = await this.woHome("ShareFile", async (t) => ({
+      fileIds: fileIds.join(","),
+      fileFolderIds: folderIds.join(","),
+      days: permanent ? 36500 : days,
+      shareType: permanent ? "1" : "0",
+      clientId: CLIENT_ID,
+      familyId: await this.familyId(t),
+    }));
+    return {
+      url: pickString(data, ["shareUrl", "url", "shareLink", "link"]),
+      code: pickString(data, ["shareCode", "code", "extractCode", "password"]),
+      raw: data,
+    };
+  }
+
+  shareDetail(shareId: string, shareCode: string): Promise<JsonValue> {
+    return this.woHome("ShareFileDetail", { shareId, shareCode }, { secret: true, secretType: "clientSecret", clientId: CLIENT_ID });
+  }
+
+  async getDownloadUrls(fids: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    if (!fids.length) return out;
+    const data = (await this.woHome("GetDownloadUrlV2", { type: "1", fidList: fids, clientId: CLIENT_ID })) as JsonObject | null;
+    const list = Array.isArray(data?.list) ? (data!.list as JsonObject[]) : [];
+    for (const it of list) {
+      if (typeof it.fid === "string" && typeof it.downloadUrl === "string") out.set(it.fid, it.downloadUrl);
+    }
+    return out;
+  }
+
+  async getDownloadUrl(fid: string): Promise<string> {
+    const url = (await this.getDownloadUrls([fid])).get(fid);
+    if (!url) throw new HttpError(404, "文件不存在或无法获取下载地址", "not_found");
+    return url;
+  }
+
+  async getPackUrl(fileFids: string[], dirIds: string[]): Promise<string> {
+    if (!fileFids.length && !dirIds.length) throw new HttpError(400, "没有可打包的项目", "bad_request");
+    const param: JsonObject = { spaceType: this.config.spaceType, fidList: fileFids, dirList: dirIds, clientId: CLIENT_ID };
+    if (this.config.spaceType === "1") param.familyId = this.config.familyId;
+    const url = pickString(await this.woHome("GetDownloadUrlV3", param), ["downloadUrl"]);
+    if (!url) throw new HttpError(502, "上游未返回打包下载地址", "upstream");
+    return url;
+  }
+
+  async accountInfo(): Promise<{ phone: string; usage: JsonObject }> {
+    return this.withToken(async (accessToken) => {
+      const user = await callApiUser(this.config.baseUrl, "AppQueryUser", { accessToken });
+      const phone = pickString(user, ["userId"]) || "";
+      const usage = (await callWoHome({
+        baseUrl: this.config.baseUrl,
+        accessToken,
+        key: "QueryCloudUsageInfo",
+        param: { phoneNum: phone, clientId: CLIENT_ID },
+      })) as JsonObject;
+      return { phone, usage: usage || {} };
+    });
+  }
+
+  private async uploadBaseUrl(accessToken: string): Promise<string> {
+    if (this.config.zoneUrl) return this.config.zoneUrl;
+    let pending = zoneCache.get(this.config.baseUrl);
+    if (!pending) {
+      pending = callWoHome({ baseUrl: this.config.baseUrl, accessToken, key: "GetZoneInfo", param: { appId: APP_ID }, bodyExtra: { key: true } })
+        .then((data) => pickString(data, ["url"])?.replace(/\/+$/, "") || this.config.defaultZoneUrl)
+        .catch(() => this.config.defaultZoneUrl);
+      zoneCache.set(this.config.baseUrl, pending);
+    }
+    return pending;
+  }
+
+  static newUploadIds(fileSize: number): { uniqueId: string; totalPart: number; batchNo: string } {
+    return {
+      uniqueId: `${Date.now()}_${randomHex(6)}`,
+      totalPart: Math.max(1, Math.ceil(fileSize / PART_SIZE)),
+      batchNo: formatBatchNo(new Date()),
+    };
+  }
+
+  /** Uploads a single part to upload2C. Returns the upstream JSON of that part. */
+  async uploadPart(input: UploadPartInput): Promise<JsonObject> {
+    const accessToken = await this.tokens.get();
+    const fileInfo: JsonObject = {
+      spaceType: this.config.spaceType,
+      directoryId: input.directoryId,
+      batchNo: input.batchNo,
+      fileName: input.fileName,
+      fileSize: input.fileSize,
+      fileType: fileType(input.fileName),
+    };
+    if (this.config.spaceType === "1") fileInfo.familyId = this.config.familyId;
+    const url = `${await this.uploadBaseUrl(accessToken)}/openapi/client/upload2C`;
+    const encryptedInfo = await encryptWithKey(tokenKey(accessToken), fileInfo);
+
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= UPLOAD_RETRY_TIMES; attempt++) {
+      const form = new FormData();
+      form.set("uniqueId", input.uniqueId);
+      form.set("accessToken", accessToken);
+      form.set("fileName", input.fileName);
+      form.set("psToken", "undefined");
+      form.set("fileSize", String(input.fileSize));
+      form.set("totalPart", String(input.totalPart));
+      form.set("channel", CHANNEL_WOCLOUD);
+      form.set("directoryId", input.directoryId);
+      form.set("fileInfo", encryptedInfo);
+      form.set("partSize", String(input.data.byteLength));
+      form.set("partIndex", String(input.partIndex));
+      form.set("file", new Blob([input.data], { type: input.contentType || "application/octet-stream" }), input.fileName);
+      try {
+        const res = await fetch(url, { method: "POST", headers: commonHeaders(), body: form });
+        const text = await res.text();
+        if (!res.ok) throw new HttpError(502, `分片 ${input.partIndex} 上传失败（上游 HTTP ${res.status}）`, "upstream");
+        let parsed: JsonObject;
+        try {
+          parsed = JSON.parse(text) as JsonObject;
+        } catch {
+          throw new HttpError(502, `分片 ${input.partIndex} 上传失败（上游响应格式错误）`, "upstream");
+        }
+        const code = pickString(parsed, ["code"]);
+        if (code !== "0000") {
+          console.error("upload part rejected", input.partIndex, text.slice(0, 500));
+          throw new HttpError(502, `分片 ${input.partIndex} 上传被拒绝：${code ?? "未知错误"}`, "upstream_rejected");
+        }
+        return parsed;
+      } catch (error) {
+        lastError = error;
+        if (error instanceof HttpError && error.code === "upstream_rejected") throw error;
+        if (attempt < UPLOAD_RETRY_TIMES) await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+      }
+    }
+    throw lastError instanceof HttpError ? lastError : new HttpError(502, `分片 ${input.partIndex} 上传失败`, "upstream");
+  }
+}
+
+function normalizeItem(raw: JsonObject): WopanItem | null {
+  const id = raw.id ?? raw.fid;
+  if (id === undefined || id === null || id === "") return null;
+  const type = Number(raw.type) === 0 ? 0 : 1;
+  const time = raw.createTime ?? raw.updateTime ?? raw.uploadTime ?? raw.modifyTime ?? "";
+  return {
+    id: String(id),
+    fid: String(raw.fid ?? id),
+    name: typeof raw.name === "string" ? raw.name : String(id),
+    type,
+    size: Number(raw.size ?? 0) || 0,
+    fileType: String(raw.fileType ?? ""),
+    createTime: String(time),
+  };
+}

@@ -1,16 +1,18 @@
 {
   "name": "wopan-worker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit"
+    "dev:mock": "wrangler dev --ip 127.0.0.1 --port 8790 --persist-to .wrangler/mock-state --var WOPAN_BASE_URL:http://127.0.0.1:9931 --var WOPAN_ZONE_URL:http://127.0.0.1:9931 --var WOPAN_ACCESS_TOKEN:acc_dev_access_token_0000000000 --var WOPAN_REFRESH_TOKEN:ref_dev_refresh_token_000000000",
+    "mock": "node test/mock-wopan.ts --port 9931",
+    "deploy": "npm run typecheck && npm test && wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 test/*.test.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "latest",
-    "playwright": "^1.61.1",
     "typescript": "^5.5.4",
     "wrangler": "^4.0.0"
   }
