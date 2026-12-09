@@ -14,7 +14,7 @@ import { startHarness } from "./harness.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SECRET = "relay-secret-0123456789abcdef0123456789";
-const cfg: any = { workerUrl: "", secret: SECRET, origins: new Set<string>(), rateBytes: 40 * 125000, maxActive: 4, maxPerUser: 3, maxQueue: 8, queueWaitMs: 15000, idleMs: 60000, monthlyBytes: 2089e9, resetDay: 9 };
+const cfg: any = { workerUrl: "", secret: SECRET, origins: new Set<string>(), rateBytes: Number(process.env.DEV_RELAY_MBPS || 40) * 125000, maxActive: 12, maxPerUser: 6, maxQueue: 8, queueWaitMs: 15000, idleMs: 60000, monthlyBytes: 2089e9, resetDay: 9 };
 const relay = createRelay(cfg);
 relay.usage.add(6.62e9); // 首页「剩余高速流量」演示用
 await new Promise<void>((r) => relay.server.listen(0, "127.0.0.1", () => r()));
@@ -27,7 +27,7 @@ const h = await startHarness({ RELAY_URL: relayUrl, RELAY_SECRET: SECRET, WOPAN_
 cfg.workerUrl = h.base;
 cfg.origins.add(h.base.replace("localhost", "127.0.0.1"));
 cfg.origins.add(h.base.replace("127.0.0.1", "localhost"));
-h.mock.workerUploadRate = 1024 * 1024;
+h.mock.workerUploadRate = Number(process.env.DEV_WORKER_KBPS || 1024) * 1024; // 线上实测每连接约 300 KB/s
 // kill -USR1 <pid> toggles the relay off/on to exercise the browser's fallback to the Worker.
 const port = (relay.server.address() as AddressInfo).port;
 let up = true;

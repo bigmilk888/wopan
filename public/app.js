@@ -1179,6 +1179,30 @@
   const relayOk = () => {
     if (relay.level || relay.reason) { relay.level = 0; relay.reason = ''; saveRelayDown(); }
   };
+  // 中转名额空出来时立即唤醒等待的分片（不用干等轮询间隔，小文件多时差别明显）
+  const relayWaiters = new Set();
+  const relayWait = (ms = 300) => new Promise((resolve) => {
+    const done = () => { clearTimeout(t); relayWaiters.delete(done); resolve(); };
+    const t = setTimeout(done, ms);
+    relayWaiters.add(done);
+  });
+  const relayWake = () => { for (const f of [...relayWaiters]) f(); };
+  // 所有文件正在走中转的分片：判断「中转线路慢」要看合计速度，而不是单个连接——
+  // 多个文件同时传时，本机上行带宽被很多连接分摊，单个连接慢不代表中转有问题。
+  const relayLive = new Set();
+  const relayAggRate = () => {
+    const now = Date.now();
+    let n = 0;
+    for (const c of relayLive) { const secs = (now - c.sentAt) / 1000; if (secs >= 2) n += c.loaded / secs; }
+    return n;
+  };
+  // 所有正在上传的文件里还没开始传的分片：用来估算「排队等中转」要多久
+  const pendingParts = new Set();
+  const relayBacklogBytes = () => {
+    let n = 0;
+    for (const p of pendingParts) for (const i of p.queue) n += p.partBytes(i);
+    return n;
+  };
   const workerSlotLimit = () => (relay.configured && Date.now() >= relay.downUntil ? WORKER_SLOTS_WITH_RELAY : WORKER_SLOTS_ALONE);
   const MAX_PARTS_IN_FLIGHT = WORKER_SLOTS_WITH_RELAY; // 用于估算 Worker 合计速度
   const partSlots = { active: 0, waiters: [] };
@@ -1954,13 +1978,15 @@
         relay.rate = relay.rate * 0.5 + (c.size / secs) * 0.5;
         relay.samples++;
         try { localStorage.setItem('wopan.relayRate', String(Math.round(relay.rate))); } catch (_) { /* ignore */ }
-        // 中转被限速（如流量用完后服务商限速）：单连接比 Worker 还慢就暂停 10 分钟，全走 Worker。
-        if (relay.samples >= 2 && relay.rate < uploads.connRate) {
+        // 中转被限速（如流量用完后服务商限速）：中转合计能力比 Worker 单独全开还慢，才暂停 10 分钟全走 Worker。
+        // 比较合计而不是单连接：多文件并发时单连接被本机上行带宽摊薄，不代表中转被限速。
+        if (relay.samples >= 2 && relay.rate * RELAY_SLOTS < uploads.connRate * WORKER_SLOTS_ALONE) {
           pauseRelay(10 * 60e3, '高速通道限速');
           relay.rate = Math.max(relay.rate, uploads.connRate * 2); // 恢复后重新试用
         }
       } else {
-        uploads.connRate = uploads.connRate * 0.5 + (c.size / secs) * 0.5;
+        uploads.connRate = uploads.connCalibrated ? uploads.connRate * 0.5 + (c.size / secs) * 0.5 : c.size / secs;
+        uploads.connCalibrated = true;
         try { localStorage.setItem('wopan.connRate', String(Math.round(uploads.connRate))); } catch (_) { /* ignore */ }
       }
     };
@@ -2016,8 +2042,8 @@
     };
 
     // 走 Worker：断网等待、指数退避重试；同一片已由别的份完成或还有别的份在传时安静退出。
-    const workerPart = async (i, hedge) => {
-      await acquirePartSlot();
+    const workerPart = async (i, hedge, held = false) => {
+      if (!held) await acquirePartSlot();
       try {
         for (let attempt = 0; ; attempt++) {
           if (doneSet.has(i)) return;
@@ -2061,10 +2087,15 @@
       relay.active++;
       let slow = false;
       const { copy, sending } = startCopy(i, 'relay');
-      // 看门狗：20 秒后浏览器→中转的发送速度仍低于 Worker（例如走了很慢的代理），放弃这一份。
+      relayLive.add(copy);
+      // 看门狗：20 秒后到中转的线路仍明显比 Worker 慢（例如走了很慢的代理），放弃这一份。
+      // 这一份比 Worker 单连接慢、且中转合计速度也不到 Worker 全开的一半，才算线路慢；
+      // 只是本机上行被多个连接分摊（合计速度正常）时不放弃。这一份几乎不动则直接放弃。
       const watchdog = setInterval(() => {
         const secs = (Date.now() - copy.sentAt) / 1000;
-        if (secs >= 20 && copy.loaded < copy.size && copy.loaded / secs < Math.max(uploads.connRate, 128 * 1024)) {
+        if (secs < 20 || copy.loaded >= copy.size) return;
+        const mine = copy.loaded / secs;
+        if (mine < 32 * 1024 || (mine < Math.max(uploads.connRate, 128 * 1024) && relayAggRate() < (uploads.connRate * WORKER_SLOTS_WITH_RELAY) / 2)) {
           slow = true;
           if (copy.xhr) copy.xhr.abort();
         }
@@ -2099,37 +2130,57 @@
         }
         await sleep(1000);
       } finally {
+        relayLive.delete(copy);
         relay.active--;
+        relayWake();
       }
     };
 
     const relayLoop = async () => {
       // 中转暂停期间不退出：等暂停结束后，同一个文件剩下的分片会重新分给中转。
       while (!stopped() && (queue.length || workerFirst.length || inFlight())) {
-        if (!relayUp(relayUrl) || !navigator.onLine || relay.active >= RELAY_SLOTS) { await sleep(300); continue; }
+        if (!relayUp(relayUrl) || !navigator.onLine) { await sleep(300); continue; }
+        if (relay.active >= RELAY_SLOTS) { await relayWait(); continue; }
         if (queue.length) { await relayPart(queue.shift()); continue; }
         const h = pickHedge('relay');
         if (h) await relayPart(h); else await sleep(300);
       }
     };
-    // Worker：开局先按速度比例分到一份（2 片以上的文件至少 1 片），之后一直用满并发从队尾取；
-    // 队列取完后只兜底明显掉队的分片。中转不可用时全部接手。
+    // Worker（标准通道）：中转可用时，只接「比排队等中转更早传完」的分片（从队尾取），其余留给中转——
+    // 多个文件同时传、或接近传完时，中转很快就能消化掉剩下的，交给慢的 Worker 反而拖后腿。
+    // 先占到 Worker 名额再取分片：排队等名额时不占着分片，中转仍能取走。中转不可用时全部接手。
     const workerFirst = [];
-    if (relayUrl && relayUp(relayUrl) && queue.length >= 2) {
-      const wTotal = MAX_PARTS_IN_FLIGHT * uploads.connRate;
-      const rTotal = RELAY_SLOTS * relay.rate;
-      const share = Math.min(MAX_PARTS_IN_FLIGHT, queue.length - 1, Math.max(1, Math.round(queue.length * wTotal / (wTotal + rTotal))));
-      for (let k = 0; k < share; k++) workerFirst.push(queue.pop());
-    }
+    const workerWants = () => {
+      if (!queue.length) return false;
+      if (!relayUrl || !relayUp(relayUrl)) return true;
+      const size = partBytes(queue[queue.length - 1]);
+      // 本次还没测过 Worker 速度：先试传一片校准（太慢的话中转会补传这一片，不拖后腿）
+      if (!uploads.connCalibrated && !uploads.connProbing && Date.now() - (uploads.connProbeAt || 0) > 5 * 60e3 && queue.length >= 3 && size >= init.partSize / 2) return true;
+      const relaySecs = relayBacklogBytes() / (RELAY_SLOTS * relay.rate) + expectedSecs('relay', size);
+      return expectedSecs('worker', size) < relaySecs;
+    };
     const workerLoop = async () => {
       while (!stopped()) {
-        if (workerFirst.length) { await workerPart(workerFirst.shift(), false); continue; }
-        if (queue.length) { await workerPart(relayUrl ? queue.pop() : queue.shift(), false); continue; }
+        if (queue.length) {
+          if (!workerWants()) { await sleep(400); continue; }
+          await acquirePartSlot();
+          if (stopped() || !workerWants()) { releasePartSlot(); continue; }
+          const probe = !uploads.connCalibrated && !uploads.connProbing;
+          if (probe) { uploads.connProbing = true; uploads.connProbeAt = Date.now(); }
+          try {
+            await workerPart(relayUrl && relayUp(relayUrl) ? queue.pop() : queue.shift(), false, true);
+          } finally {
+            if (probe) uploads.connProbing = false;
+          }
+          continue;
+        }
         if (!inFlight()) return;
         const h = relayUrl ? pickHedge('worker') : 0;
         if (h) await workerPart(h, true); else await sleep(500);
       }
     };
+    const myPending = { queue, partBytes };
+    pendingParts.add(myPending);
 
     try {
       while (!stopped() && (queue.length || workerFirst.length || inFlight())) {
@@ -2158,6 +2209,7 @@
       throw e;
     } finally {
       clearInterval(ticker);
+      pendingParts.delete(myPending);
     }
     resumeStore.del(task.fp);
     listCache.clear(); // 上传不经过 api()，单独清缓存
