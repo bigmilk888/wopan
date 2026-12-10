@@ -967,13 +967,144 @@
     } catch (e) { fail(e); }
   }
 
-  function download(it, viaServer = false) {
-    const url = `/api/file/download?${qs(it, { name: it.name, ...(viaServer ? { mode: 'proxy' } : {}) })}`;
+  // ---- 下载
+  // 电脑版 Chrome / Edge：可以把下载直接写进本地文件夹（File System Access），也用 iframe 触发直链下载。
+  const canPickDir = typeof window.showDirectoryPicker === 'function';
+  function linkDownload(url, name) {
     const a = h('a', { href: url, rel: 'noreferrer' });
-    if (viaServer) a.setAttribute('download', it.name);
+    if (name) a.setAttribute('download', name);
     document.body.append(a);
     a.click();
     a.remove();
+  }
+  // 直链下载放进一个隐藏的沙箱 iframe（/api/file/download 302 到联通直链），由浏览器存进它的下载文件夹。
+  // 不在当前页跳转：连续触发时，后一次跳转会取消前一个还没拿到响应的下载（多选下载只剩最后一个）。
+  // 变成下载的 iframe 不会触发 load；触发了 load 说明没有下载成（直链域名被 CSP 拦截或打开的是出错页），改用 fallback。
+  function frameDownload(url, fallback) {
+    const frame = h('iframe', { hidden: true, sandbox: 'allow-downloads', 'aria-hidden': 'true', tabindex: '-1' });
+    frame.addEventListener('load', () => { frame.remove(); fallback(); }, { once: true });
+    frame.src = url;
+    document.body.append(frame);
+    setTimeout(() => frame.remove(), 10 * 60e3);
+  }
+  function download(it, viaServer = false) {
+    if (viaServer) return linkDownload(`/api/file/download?${qs(it, { name: it.name, mode: 'proxy' })}`, it.name);
+    const url = `/api/file/download?${qs(it, { name: it.name })}`;
+    if (canPickDir) frameDownload(url, () => linkDownload(url));
+    else linkDownload(url);
+  }
+
+  // 下载位置：可记住一个本地文件夹（句柄存在 IndexedDB，只对这个浏览器有效）。
+  const kvStore = (() => {
+    let dbp = null;
+    const open = () => dbp || (dbp = new Promise((resolve, reject) => {
+      const r = indexedDB.open('wopan', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => { dbp = null; reject(r.error); };
+    }));
+    const run = async (mode, fn) => {
+      const db = await open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction('kv', mode);
+        const req = fn(tx.objectStore('kv'));
+        tx.oncomplete = () => resolve(req.result);
+        tx.onerror = tx.onabort = () => reject(tx.error);
+      });
+    };
+    return { get: (k) => run('readonly', (s) => s.get(k)), set: (k, v) => run('readwrite', (s) => s.put(v, k)), del: (k) => run('readwrite', (s) => s.delete(k)) };
+  })();
+  const dlDir = {
+    cache: undefined,
+    async get() {
+      if (!canPickDir) return null;
+      if (this.cache === undefined) {
+        try { this.cache = (await kvStore.get('downloadDir')) || null; } catch (_) { this.cache = null; }
+      }
+      return this.cache;
+    },
+    async set(handle) {
+      this.cache = handle;
+      try { await kvStore.set('downloadDir', handle); } catch (_) { /* 存不下时只是下次要重新选 */ }
+    },
+    async clear() {
+      this.cache = null;
+      try { await kvStore.del('downloadDir'); } catch (_) { /* ignore */ }
+    },
+  };
+  if (canPickDir) dlDir.get(); // 预读，点击下载时不用再等 IndexedDB
+  // requestPermission 需要用户手势：要在点击后立即调用；手势已失效时返回 'prompt'，由调用方再让用户点一次。
+  async function dirPermission(handle, ask = true) {
+    const opts = { mode: 'readwrite' };
+    try {
+      const state = await handle.queryPermission(opts);
+      if (state === 'granted' || !ask) return state;
+      return await handle.requestPermission(opts);
+    } catch (e) {
+      return e && e.name === 'SecurityError' ? 'prompt' : 'denied';
+    }
+  }
+  const PICK_TIP = '浏览器不允许直接选「下载」「桌面」「文稿」这几个文件夹本身（会提示包含系统文件）。可以在里面点「新建文件夹」建一个，比如「下载 › 猪云」，再选它。';
+  let picking = false;
+  async function pickDir() {
+    if (picking) return null; // 选择框已经开着：连点时不再开第二个
+    picking = true;
+    try { return await pickDirOnce(); } finally { picking = false; }
+  }
+  async function pickDirOnce() {
+    const saved = await dlDir.get();
+    try {
+      return await window.showDirectoryPicker({ id: 'wopan-download', mode: 'readwrite', startIn: saved || 'downloads' });
+    } catch (e) {
+      if (e && e.name === 'AbortError') return null;
+      // 记住的文件夹已被删除等情况：startIn 无效，换成从「下载」开始
+      if (saved) {
+        try { return await window.showDirectoryPicker({ id: 'wopan-download', mode: 'readwrite', startIn: 'downloads' }); } catch (e2) { if (e2 && e2.name === 'AbortError') return null; e = e2; }
+      }
+      toast(`无法打开文件夹选择：${e.message || e}`, 'error', 6000);
+      return null;
+    }
+  }
+
+  function downloadSettings() {
+    if (!canPickDir) {
+      const m = modal({
+        title: '下载位置',
+        body: h('div', { class: 'dl-set' },
+          h('p', { text: '文件会保存到浏览器自己的下载文件夹，可以在浏览器的设置里修改这个位置。' }),
+          h('p', { class: 'muted', text: '用电脑版 Chrome 或 Edge 打开猪云，可以指定一个文件夹，多选和文件夹下载会直接存进去并保留目录结构。' })),
+        foot: [h('button', { class: 'primary', text: '知道了', onclick: () => m.close() })],
+      });
+      return;
+    }
+    const where = h('div', { class: 'dl-where' });
+    const resetBtn = h('button', { text: '恢复默认' });
+    const pickBtn = h('button', { class: 'primary' }, icon('folder'), '选择文件夹…');
+    const show = async () => {
+      const saved = await dlDir.get();
+      where.replaceChildren(
+        h('div', { class: 'dl-where-ico' }, icon(saved ? 'folder' : 'download')),
+        h('div', { class: 'dl-where-text' },
+          h('b', { text: saved ? `文件夹「${saved.name}」` : '浏览器的下载文件夹（默认）' }),
+          h('small', { text: saved
+            ? '多选下载和文件夹下载会直接存进这里，保留目录结构，已下载过的同名同大小文件会自动跳过。经服务器中转，速度可能比直连慢。单个文件仍按浏览器设置保存。'
+            : '单个和多个文件直接从联通下载，保存到浏览器的下载文件夹（位置可在浏览器设置里改）。下载文件夹时会询问保存位置。' })));
+      resetBtn.hidden = !saved;
+    };
+    resetBtn.onclick = async () => { await dlDir.clear(); await show(); toast('已恢复为浏览器的下载文件夹'); };
+    pickBtn.onclick = async () => {
+      const handle = await pickDir();
+      if (!handle) return;
+      await dlDir.set(handle);
+      await show();
+      toast(`以后多选和文件夹下载会存到「${handle.name}」`);
+    };
+    const m = modal({
+      title: '下载位置',
+      body: h('div', { class: 'dl-set' }, where, h('p', { class: 'dl-tip muted' }, icon('info'), h('span', { text: PICK_TIP }))),
+      foot: [resetBtn, pickBtn, h('button', { text: '完成', onclick: () => m.close() })],
+    });
+    show();
   }
 
   // ---- 文件夹 / 多选下载
@@ -1063,8 +1194,12 @@
     if (!items.length) return;
     if (items.length === 1 && items[0].type === 1) return download(items[0]);
     const title = items.length === 1 ? items[0].name : `${items[0].name} 等 ${items.length} 项`;
+    const flat = items.every((it) => it.type === 1)
+      ? items.map((it) => ({ name: it.name, url: `/api/file/download?${qs(it, { name: it.name })}`, proxy: `/api/file/download?${qs(it, { name: it.name, mode: 'proxy' })}` }))
+      : null;
     return bulkDownload({
       title,
+      flat,
       collect: async (onProgress) => {
         const { files, dirs } = await collectDownload(items, onProgress);
         return { dirs, files: files.map((f) => ({ path: f.path, size: Number(f.item.size) || 0, url: `/api/file/download?${qs(f.item, { name: f.item.name, mode: 'proxy' })}` })) };
@@ -1073,17 +1208,134 @@
   }
 
   // 通用批量下载：collect(onProgress) 返回 { files: [{ path, size, url }], dirs: ['a/', 'a/b/'] }，url 必须同源（经服务器转发）。
-  async function bulkDownload({ title, collect }) {
-    const usePicker = typeof window.showDirectoryPicker === 'function';
+  // flat：选中的只是若干文件（没有目录结构）时给出 [{ name, url（直链跳转）, proxy（经服务器） }]，可直接交给浏览器下载。
+  // 保存位置：
+  //  - 设置了下载文件夹（电脑版 Chrome / Edge）：写进那个文件夹，保留目录结构；
+  //  - 没设置、只有文件：逐个交给浏览器，存进浏览器的下载文件夹（直连联通，最快）；
+  //  - 没设置、含文件夹：询问保存位置（可记住），或打包成 zip；其他浏览器只能打包 zip。
+  async function bulkDownload({ title, collect, flat = null }) {
     let target = null;
-    if (usePicker) {
-      // 必须在点击后立刻弹出（浏览器要求用户手势），所以先选文件夹再列目录
-      try { target = await window.showDirectoryPicker({ id: 'wopan-download', mode: 'readwrite', startIn: 'downloads' }); } catch (e) {
-        if (e && e.name === 'AbortError') return;
-        toast(`无法打开文件夹选择：${e.message || e}`, 'error');
-        return;
+    if (canPickDir) {
+      const saved = await dlDir.get();
+      if (saved) {
+        // 必须紧跟着点击调用（requestPermission 要求用户手势），所以先确认权限再列目录
+        target = (await dirPermission(saved)) === 'granted' ? saved : await askDirAccess(saved);
+        if (!target) return;
+      } else if (flat) {
+        return browserDownloads(title, flat);
+      } else {
+        target = await askSaveDir(title);
+        if (!target) return;
+        if (target === 'zip') target = null;
       }
     }
+    return saveFiles({ title, collect, target });
+  }
+
+  // 记住的文件夹没有写入权限（浏览器重启后通常要再允许一次）：让用户点一下按钮授权（用户手势），或换一个文件夹。
+  function askDirAccess(saved) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (v) => { done = true; m.close(); resolve(v); };
+      const err = h('div', { class: 'error-text' });
+      const m = modal({
+        title: '允许访问下载文件夹',
+        body: h('div', { class: 'dl-set' },
+          h('p', { text: `猪云会把文件存进你设置的下载文件夹「${saved.name}」，浏览器需要你再允许一次写入。` }),
+          h('p', { class: 'muted', text: '浏览器弹出询问时，选「每次访问时都允许」以后就不用再问了。' }), err),
+        foot: [
+          h('button', { text: '换个文件夹…', onclick: async () => {
+            const handle = await pickDir();
+            if (!handle) return;
+            await dlDir.set(handle);
+            finish(handle);
+          } }),
+          h('button', { class: 'primary', text: '允许访问', onclick: async () => {
+            const state = await dirPermission(saved);
+            if (state === 'granted') return finish(saved);
+            err.textContent = state === 'denied' ? '浏览器没有允许访问。可以换个文件夹，或在「下载位置」里恢复默认。' : '请再点一次「允许访问」。';
+          } }),
+        ],
+      });
+      m.onClose(() => { if (!done) resolve(null); });
+    });
+  }
+
+  // 下载含文件夹的内容、又没设置下载文件夹时：选一个保存位置（默认记住），或打包成 zip 存进浏览器的下载文件夹。
+  function askSaveDir(title) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (v) => { done = true; m.close(); resolve(v); };
+      const remember = h('input', { type: 'checkbox', checked: true });
+      const m = modal({
+        title: `下载：${title}`,
+        body: h('div', { class: 'dl-set' },
+          h('p', { text: '下载文件夹需要选一个保存位置，会按原来的目录结构逐个存进去（不限大小，中断后再下会跳过已下好的文件）。' }),
+          h('p', { class: 'dl-tip muted' }, icon('info'), h('span', { text: PICK_TIP })),
+          h('label', { class: 'check-line' }, remember, h('span', { text: '记住这个位置，以后直接下载到这里（可在头像菜单 › 下载位置里修改）' }))),
+        foot: [
+          h('button', { text: '打包成 zip', title: '存进浏览器的下载文件夹，限 1 GB 以内', onclick: () => finish('zip') }),
+          h('button', { class: 'primary' }, icon('folder'), '选择保存位置…'),
+        ],
+      });
+      m.el.querySelector('.modal-foot .primary').onclick = async () => {
+        const handle = await pickDir();
+        if (!handle) return;
+        if (remember.checked) await dlDir.set(handle);
+        finish(handle);
+      };
+      m.onClose(() => { if (!done) resolve(null); });
+    });
+  }
+
+  // 多个文件交给浏览器逐个下载（每个文件一个 iframe，互不取消）。没能直连下载的文件改为经服务器下载。
+  async function browserDownloads(title, files) {
+    const fill = h('div', { class: 'up-bar-fill' });
+    const line1 = h('div', { class: 'dl-line', text: `正在开始下载 0/${files.length}` });
+    const line2 = h('div', { class: 'dl-sub muted', text: '文件会存进浏览器的下载文件夹。浏览器询问「下载多个文件」时，请选「允许」。' });
+    const doneBtn = h('button', { text: '取消', onclick: () => m.close() });
+    const foot = [doneBtn];
+    if (canPickDir) foot.unshift(h('button', { class: 'ghost', text: '下载位置…', onclick: () => { m.close(); downloadSettings(); } }));
+    const m = modal({ title: `下载：${title}`, cls: 'dl-modal', body: h('div', null, line1, h('div', { class: 'up-bar' }, fill), line2), foot });
+    let closed = false;
+    m.onClose(() => { closed = true; });
+    let viaServer = 0;
+    let started = 0;
+    for (const f of files) {
+      if (closed) break;
+      frameDownload(f.url, () => { viaServer++; linkDownload(f.proxy, f.name.split('/').pop()); });
+      started++;
+      fill.style.width = `${(started / files.length) * 100}%`;
+      line1.textContent = `正在开始下载 ${started}/${files.length}`;
+      if (started < files.length) await sleep(300); // 别一下子打出几十个请求
+    }
+    if (closed) return;
+    line1.textContent = `已开始下载 ${started} 个文件`;
+    line2.textContent = '可在浏览器的下载列表里查看进度，文件存在浏览器的下载文件夹。没有全部出现时，检查浏览器是否拦截了「下载多个文件」。';
+    doneBtn.textContent = '完成';
+    doneBtn.className = 'primary';
+    setTimeout(() => { if (viaServer && !closed) line2.textContent += ` 其中 ${viaServer} 个改为经服务器下载。`; }, 3000);
+  }
+
+  // 本地文件系统错误（英文 DOMException）转成中文说明
+  function fsError(e, dirName = '') {
+    const dir = dirName ? `「${dirName}」` : '';
+    switch (e && e.name) {
+      case 'NotFoundError': return `找不到下载文件夹${dir}，可能已被移动、改名或删除。请在「下载位置」里重新选择。`;
+      case 'NotAllowedError': case 'SecurityError': return `没有写入下载文件夹${dir}的权限，请重新下载并允许访问，或在「下载位置」里换个文件夹。`;
+      case 'QuotaExceededError': return '磁盘空间不足';
+      case 'NoModificationAllowedError': case 'InvalidModificationError': case 'InvalidStateError': return '文件被其他程序占用或是只读的';
+      case 'TypeMismatchError': return '已有同名的文件或文件夹';
+      case 'TypeError':
+        if (/fetch|network/i.test(e.message)) return '网络错误';
+        if (/name/i.test(e.message)) return '文件名不被系统允许';
+        return e.message;
+      default: return (e && e.message) || String(e);
+    }
+  }
+
+  async function saveFiles({ title, collect, target }) {
+    const usePicker = !!target;
     const ctl = new AbortController();
     let finished = false;
     const fill = h('div', { class: 'up-bar-fill' });
@@ -1100,7 +1352,13 @@
       const total = files.reduce((n, f) => n + (Number(f.size) || 0), 0);
       if (!files.length) throw new Error('文件夹是空的，没有可下载的文件');
       if (!usePicker && total > ZIP_MAX_BYTES) {
-        throw new Error(`共 ${formatSize(total)}，超过了这个浏览器能打包的 1 GB。请用电脑版 Chrome 或 Edge 下载（可直接存成文件夹，不限大小），或进入文件夹逐个下载。`);
+        throw new Error(canPickDir
+          ? `共 ${formatSize(total)}，超过了 zip 打包的 1 GB 上限。请重新下载并点「选择保存位置」，可直接存成文件夹，不限大小。`
+          : `共 ${formatSize(total)}，超过了这个浏览器能打包的 1 GB。请用电脑版 Chrome 或 Edge 下载（可直接存成文件夹，不限大小），或进入文件夹逐个下载。`);
+      }
+      if (usePicker) {
+        // 记住的文件夹可能已被移动或删除
+        for await (const _ of target.keys()) break; // 不存在时抛 NotFoundError，下面的 catch 会转成中文说明
       }
       let bytes = 0;
       let done = 0;
@@ -1182,7 +1440,7 @@
           const f = files[next++];
           try { await one(f); done++; } catch (e) {
             if (ctl.signal.aborted) return;
-            failed.push(`${f.path}：${e.message || e}`);
+            failed.push(`${f.path}：${fsError(e)}`);
           }
         }
       };
@@ -1219,7 +1477,8 @@
       if (ctl.signal.aborted) return;
       finished = true;
       line1.textContent = '下载失败';
-      line2.textContent = e.message || String(e);
+      line2.textContent = fsError(e, usePicker ? target.name : '');
+      if (usePicker && canPickDir && e && /^(NotFoundError|NotAllowedError|SecurityError)$/.test(e.name)) m.el.querySelector('.modal-foot').prepend(h('button', { text: '下载位置…', onclick: () => { m.close(); downloadSettings(); } }));
       fill.style.width = '0%';
       cancelBtn.textContent = '关闭';
     }
@@ -2795,6 +3054,7 @@
   // ------------------------------------------------------------------ user menu / resolve
   $('userBtn').onclick = () => openMenu($('userBtn'), [
     { head: state.user.username, sub: ROLE_LABEL[state.user.role] || state.user.role },
+    { label: '下载位置', icon: 'download', onClick: downloadSettings },
     { label: '修改密码', icon: 'lock', onClick: changePassword },
     { label: '退出所有设备', icon: 'devices', onClick: logoutAll },
     '-',
@@ -2908,6 +3168,7 @@
     }
     const allBtn = h('button', { class: 'small primary', onclick: () => bulkDownload({
       title: d.name,
+      flat: dirs.length ? null : files.map((f) => ({ name: f.path, url: fileUrl(f), proxy: fileUrl(f, 'proxy') })),
       collect: async () => ({ dirs, files: files.map((f) => ({ path: f.path, size: f.size, url: fileUrl(f, 'proxy') })) }),
     }) }, icon('download'), '全部下载');
     const copyBtn = h('button', { class: 'small' }, icon('copy'), '复制全部直链');

@@ -741,6 +741,17 @@ html.no-dir-upload .dir-upload { display: none !important; }
 .dl-line { font-weight: 600; font-size: 14px; }
 .dl-sub { font-size: 12px; }
 .dl-modal .up-fails { max-height: 160px; overflow: auto; }
+.dl-set { display: grid; gap: 12px; max-width: 460px; font-size: 14px; line-height: 1.6; }
+.dl-set p { margin: 0; }
+.dl-where { display: flex; gap: 12px; align-items: flex-start; padding: 14px; border-radius: var(--radius); background: var(--surface-2); border: 1px solid var(--border); }
+.dl-where-ico { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--primary-soft); color: var(--primary); }
+.dl-where-text { display: grid; gap: 4px; min-width: 0; }
+.dl-where-text b { font-weight: 600; overflow-wrap: anywhere; }
+.dl-where-text small { color: var(--text-2); font-size: 12px; line-height: 1.6; }
+.dl-tip { display: flex; gap: 8px; align-items: flex-start; line-height: 1.6; }
+.dl-tip .ico { flex: none; width: 16px; height: 16px; margin-top: 3px; }
+.check-line { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; color: var(--text-2); cursor: pointer; }
+.check-line input { flex: none; margin-top: 2px; }
 
 .share-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 8px; }
 .share-list { max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
