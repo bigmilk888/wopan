@@ -1689,7 +1689,8 @@
         task.paused = false;
         uploads.queue = uploads.queue.filter((t) => t !== task);
         for (const x of task.xhrs) x.abort();
-        if (task.fp) resumeStore.del(task.fp); // 主动取消 = 放弃已上传的进度
+        // 主动取消 = 放弃已上传的进度；但同一文件正在别的标签页传时，那条记录归那边用，不能删
+        if (task.fp && !heldElsewhere().has(task.fp)) resumeStore.del(task.fp);
         if (!task.done) { setTask(task, '已取消', 'error'); task.el.classList.add('cancelled'); task.pct.textContent = ''; }
         task.actions.replaceChildren(dismissBtn(task.el));
         updateSummary();
@@ -2065,7 +2066,7 @@
     if (task.group) { // 文件夹里的文件：记到文件夹卡片的失败列表，可一键重试
       task.err = (err && err.message) || '上传失败';
       task.live = null;
-      if (task.fp) resumeStore.del(task.fp);
+      if (task.fp && !(err && err.elsewhere)) resumeStore.del(task.fp); // 别的标签页还在用这条记录，不能删
       task.group.failed.add(task);
       groupTaskSettled(task);
       return;
@@ -2087,29 +2088,91 @@
     task.actions.prepend(resume);
   }
 
+  // ---- 多标签页：断点记录在同一浏览器的所有标签页间共享。每个标签页把自己手上的文件（传输中 / 排队 / 暂停）
+  // 定时登记到 LIVE_KEY，别的标签页据此把它们显示成「正在另一个标签页上传」，而不是「未完成」；
+  // 记录被改动（传完删除、分片进度）时通过 storage 事件刷新列表。
+  const LIVE_KEY = 'wopan.resume.live.v1';
+  const LIVE_TTL_MS = 12_000;
+  const TAB_ID = Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('');
+  let livePublished = false;
+  function readLive() {
+    try { return JSON.parse(localStorage.getItem(LIVE_KEY) || '{}') || {}; } catch (_) { return {}; }
+  }
+  function heldFps() {
+    const s = new Set(uploads.running);
+    for (const t of uploads.queue) if (t.fp && !t.cancelled) s.add(t.fp);
+    for (const t of uploads.singles) if (t.fp && t.paused && !t.cancelled && !t.done) s.add(t.fp);
+    for (const g of uploads.groups) if (!g.finished && !g.cancelled) for (const t of g.tasks || []) if (t.fp && t.paused && !t.done) s.add(t.fp);
+    return s;
+  }
+  function publishLive(leaving = false) {
+    const held = leaving ? new Set() : heldFps();
+    if (!held.size && !livePublished) return; // 空闲的标签页不写存储
+    const m = readLive();
+    const now = Date.now();
+    for (const k of Object.keys(m)) if (!m[k] || !(now - m[k].at < LIVE_TTL_MS)) delete m[k];
+    if (held.size) m[TAB_ID] = { at: now, fps: [...held] }; else delete m[TAB_ID];
+    livePublished = held.size > 0;
+    try { localStorage.setItem(LIVE_KEY, JSON.stringify(m)); } catch (_) { /* 存储不可用：只是不能跨标签页提示 */ }
+  }
+  function heldElsewhere() {
+    const s = new Set();
+    const now = Date.now();
+    for (const [tab, v] of Object.entries(readLive())) {
+      if (tab === TAB_ID || !v || !(now - v.at < LIVE_TTL_MS) || !Array.isArray(v.fps)) continue;
+      for (const fp of v.fps) s.add(fp);
+    }
+    return s;
+  }
+  let pendingRefresh = 0;
+  function refreshPendingSoon() {
+    clearTimeout(pendingRefresh);
+    pendingRefresh = setTimeout(() => { if (state.user) renderPendingUploads(false); }, 300);
+  }
+  window.addEventListener('storage', (e) => { if (e.key === RESUME_KEY || e.key === LIVE_KEY || e.key === null) refreshPendingSoon(); });
+  setInterval(() => {
+    publishLive();
+    // 另一个标签页被关掉或崩溃时不会再发 storage 事件：靠登记过期把它的文件改回「未完成」
+    if (state.user && document.querySelector('.up-item.pending.elsewhere')) renderPendingUploads(false);
+  }, 4000);
+  window.addEventListener('pagehide', () => publishLive(true));
+
   // 刷新页面后：列出本机记录的未完成上传，重新选择同一文件即可从断点继续。
-  function renderPendingUploads() {
-    document.querySelectorAll('.up-item.pending').forEach((el) => el.remove());
+  // open=false：后台刷新（别的标签页改了记录），不弹出面板；内容没变时不重建。
+  let pendingSig = '';
+  function renderPendingUploads(open = true) {
     const active = new Set();
     for (const t of uploads.queue) if (t.fp) active.add(t.fp);
-    for (const t of uploads.singles) if (t.fp && t.paused) active.add(t.fp);
+    // 本页还显示着的文件（暂停、中断待继续等）自己有卡片和按钮，不再重复列出
+    for (const t of uploads.singles) if (t.fp && !t.cancelled && !t.done && t.el && t.el.isConnected) active.add(t.fp);
+    const elsewhere = heldElsewhere();
     // 文件夹里的文件不逐个列出：重新拖入同一个文件夹会自动复用目录并从断点继续
     const pending = resumeStore.forUser(state.user.id).filter(([fp, r]) => !r.group && !active.has(fp) && !uploads.running.has(fp));
+    const sig = JSON.stringify(pending.map(([fp, r]) => [fp, r.done.length, elsewhere.has(fp)]));
+    if (!open && sig === pendingSig && document.querySelectorAll('.up-item.pending').length === pending.length) return;
+    pendingSig = sig;
+    document.querySelectorAll('.up-item.pending').forEach((el) => el.remove());
     if (!pending.length) return updateSummary();
     for (const [fp, rec] of pending) {
-      const pick = h('button', { class: 'small primary' }, icon('upload'), '选择文件继续');
       const bar = h('div', { class: 'up-bar-fill' });
       const pct = Math.round((rec.done.length / rec.totalPart) * 100);
       bar.style.width = `${pct}%`;
-      const el = h('div', { class: 'up-item pending', 'data-fp': fp },
-        h('div', { class: 'up-top' },
-          h('img', { src: iconFor({ type: 1, name: rec.name }), alt: '' }),
-          h('div', { class: 'up-info' }, h('div', { class: 'up-name', text: rec.name, title: rec.name }), h('div', { class: 'up-sub', text: `${formatSize(rec.size)} → ${rec.dirName}` })),
-          h('span', { class: 'up-pct', text: `${pct}%` }),
-          h('div', { class: 'up-actions' }, iconBtn('trash', '放弃', () => { resumeStore.del(fp); el.remove(); updateSummary(); }, 'small'))),
+      const info = h('div', { class: 'up-top' },
+        h('img', { src: iconFor({ type: 1, name: rec.name }), alt: '' }),
+        h('div', { class: 'up-info' }, h('div', { class: 'up-name', text: rec.name, title: rec.name }), h('div', { class: 'up-sub', text: `${formatSize(rec.size)} → ${rec.dirName}` })),
+        h('span', { class: 'up-pct', text: `${pct}%` }));
+      if (elsewhere.has(fp)) { // 正在别的标签页里传：只显示进度，不提供续传 / 放弃，避免两边同时传同一个文件
+        $('uploadList').append(h('div', { class: 'up-item pending elsewhere', 'data-fp': fp }, info,
+          h('div', { class: 'up-bar' }, bar),
+          h('div', { class: 'up-status', text: `正在另一个标签页上传：已完成 ${rec.done.length}/${rec.totalPart} 片` })));
+        continue;
+      }
+      const pick = h('button', { class: 'small primary' }, icon('upload'), '选择文件继续');
+      const el = h('div', { class: 'up-item pending', 'data-fp': fp }, info,
         h('div', { class: 'up-bar' }, bar),
         h('div', { class: 'up-status', text: `未完成：已上传 ${rec.done.length}/${rec.totalPart} 片。重新选择同一个文件即可从断点继续。` }),
         h('div', { class: 'pending-actions' }, pick));
+      info.append(h('div', { class: 'up-actions' }, iconBtn('trash', '放弃', () => { resumeStore.del(fp); el.remove(); updateSummary(); }, 'small')));
       pick.onclick = () => {
         const input = h('input', { type: 'file', hidden: true });
         input.onchange = async () => {
@@ -2126,7 +2189,7 @@
       };
       $('uploadList').append(el);
     }
-    openPanel();
+    if (open && pending.some(([fp]) => !elsewhere.has(fp))) openPanel(); else updateSummary();
   }
 
   function setTask(task, text, phase) {
@@ -2154,7 +2217,8 @@
       if (t.live) { bytes += t.live.bytes; rate += t.live.rate; }
     }
     const pct = size ? bytes / size : 0;
-    const errors = $('uploadList').querySelectorAll('.up-item.error:not(.cancelled), .up-item.pending').length;
+    const errors = $('uploadList').querySelectorAll('.up-item.error:not(.cancelled), .up-item.pending:not(.elsewhere)').length;
+    const elsewhere = $('uploadList').querySelectorAll('.up-item.pending.elsewhere').length;
     const paused = pausedFiles();
     const finished = $('uploadList').querySelectorAll('.up-item.done').length;
     let title = '传输列表';
@@ -2167,6 +2231,8 @@
       sub = '点右上角 ▶ 全部继续';
     } else if (errors) {
       title = `${errors} 项未完成`;
+    } else if (elsewhere) {
+      title = `${elsewhere} 个文件在其他标签页上传中`;
     } else if (finished) {
       title = '全部上传完成';
     }
@@ -2227,6 +2293,7 @@
           task.flow.stop();
           if (task.fp) uploads.running.delete(task.fp);
           pumpUploads();
+          publishLive();
         });
     }
   }
@@ -2269,7 +2336,13 @@
     setTask(task, '准备中');
     task.fp = task.fp || await fileFingerprint(file, dir.id);
     if (task.paused || task.cancelled) return;
+    if (heldElsewhere().has(task.fp)) { // 两个标签页同时续传同一个会话会互相覆盖进度
+      const err = new Error('这个文件正在另一个标签页上传，请在那边查看进度');
+      err.elsewhere = true;
+      throw err;
+    }
     uploads.running.add(task.fp);
+    publishLive();
     // 直接重新拖入同一文件也算续传：移除对应的「未完成」条目
     document.querySelectorAll('.up-item.pending').forEach((el) => { if (el.dataset.fp === task.fp) el.remove(); });
     let rec = resumeStore.get(task.fp);

@@ -547,6 +547,8 @@ table.grid .empty { text-align: center; color: var(--text-3); padding: 40px; }
 .order-seg .seg.on { background: #fff; color: var(--primary); font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 42, .12); }
 .up-item.error .up-bar-fill { background: var(--danger); }
 .up-item.pending .up-bar-fill { background: var(--warning); }
+.up-item.pending.elsewhere .up-bar-fill { background: var(--primary); opacity: .55; }
+.up-item.pending.elsewhere .up-status { color: var(--text-2); }
 .up-item.error .up-status { color: var(--danger); }
 .up-item.done .up-pct { color: var(--success); }
 .up-done-ico { width: 22px; height: 22px; color: var(--success); }
