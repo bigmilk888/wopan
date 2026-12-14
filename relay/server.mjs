@@ -136,6 +136,7 @@ function meter(bucket, expected, onProgress) {
         for (let off = 0; off < chunk.length; off += SLICE) {
           const piece = chunk.subarray(off, Math.min(off + SLICE, chunk.length));
           await bucket.take(piece.length);
+          if (this.destroyed) return done();
           this.push(piece);
           onProgress(piece.length);
         }
@@ -322,18 +323,28 @@ export class Slots {
     this.perUser.set(user, (this.perUser.get(user) || 0) + 1);
   }
   /** Resolves with a release function, or rejects with status 503 when busy. */
-  acquire(user) {
-    if (this.canRun(user) && !this.queue.length) {
+  acquire(user, signal) {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    // release() always grants the oldest eligible waiter. If capacity is still
+    // available, everyone already waiting is at their individual limit.
+    if (this.canRun(user)) {
       this.grant(user);
       return Promise.resolve(() => this.release(user));
     }
     if (this.queue.length >= this.cfg.maxQueue) return Promise.reject(busy());
     return new Promise((resolve, reject) => {
-      const entry = { user, resolve, reject, timer: null };
-      entry.timer = setTimeout(() => {
+      const cleanup = () => {
+        clearTimeout(entry.timer);
+        signal?.removeEventListener("abort", abort);
+      };
+      const cancel = (error) => {
+        cleanup();
         this.queue = this.queue.filter((q) => q !== entry);
-        reject(busy());
-      }, this.cfg.queueWaitMs);
+        reject(error);
+      };
+      const abort = () => cancel(signal.reason);
+      const entry = { user, resolve, cleanup, timer: setTimeout(() => cancel(busy()), this.cfg.queueWaitMs) };
+      signal?.addEventListener("abort", abort, { once: true });
       this.queue.push(entry);
     });
   }
@@ -345,7 +356,7 @@ export class Slots {
       const q = this.queue[i];
       if (this.canRun(q.user)) {
         this.queue.splice(i, 1);
-        clearTimeout(q.timer);
+        q.cleanup();
         this.grant(q.user);
         q.resolve(() => this.release(q.user));
         return;
@@ -535,17 +546,28 @@ export function createRelay(cfg) {
     const declared = req.headers["content-length"];
     if (declared === undefined || req.headers["transfer-encoding"]) throw Object.assign(new Error("需要 Content-Length"), { status: 411, code: "length_required" });
     const info = await prep.get(session, clientIp(req));
-    const part = Number(url.searchParams.get("part"));
+    // A stable /part URL lets browsers reuse the CORS preflight across all
+    // parts. Keep the query parameter for older clients.
+    const param = url.searchParams.get("part");
+    const header = req.headers["x-upload-part"];
+    if (param !== null && header !== undefined && param !== header) {
+      throw Object.assign(new Error("分片序号不一致"), { status: 400, code: "bad_request" });
+    }
+    const part = Number(header ?? param);
     if (!Number.isInteger(part) || part < 1 || part > info.totalPart) throw Object.assign(new Error("分片序号无效"), { status: 400, code: "bad_request" });
     const expected = part < info.totalPart ? info.partSize : info.fileSize - info.partSize * (info.totalPart - 1);
     if (Number(declared) !== expected) throw Object.assign(new Error(`分片大小应为 ${expected} 字节`), { status: 400, code: "bad_part_size" });
 
-    let gone = false;
-    req.once("close", () => { if (!req.complete) gone = true; });
-    const release = await slots.acquire(info.user);
+    const controller = new AbortController();
+    const disconnect = () => controller.abort(Object.assign(new Error("client went away"), { status: 499 }));
+    if (res.destroyed || req.aborted) disconnect();
+    res.once("close", disconnect);
+    let release;
     try {
-      if (gone) throw Object.assign(new Error("client went away"), { status: 499 });
-      const result = await forward(req, info, part, expected);
+      release = await slots.acquire(info.user, controller.signal);
+      controller.signal.throwIfAborted();
+      if (usage.exceeded()) throw quotaError();
+      const result = await forward(req, info, part, expected, controller.signal);
       if (result.code !== "0000") {
         prep.forget(session); // token may have rotated; next part re-prepares
         throw Object.assign(new Error(`云盘拒绝分片 ${part}：${result.code ?? "未知错误"}`), { status: 502, code: "upstream_rejected" });
@@ -554,29 +576,35 @@ export function createRelay(cfg) {
       stats.bytes += expected;
       send(res, 200, { ok: true, partIndex: part, done: part === info.totalPart, via: "relay" });
     } finally {
-      release();
+      res.off("close", disconnect);
+      release?.();
     }
   }
 
-  function forward(req, info, part, size) {
+  function forward(req, info, part, size, signal) {
     return new Promise((resolve, reject) => {
       const mp = multipart([...info.fields, ["partSize", String(size)], ["partIndex", String(part)]], info.fileName, info.contentType || "application/octet-stream");
       const target = new URL(info.url);
       const lib = target.protocol === "https:" ? https : http;
       let idle = null;
+      let settled = false;
       const touch = () => {
+        if (settled) return;
         clearTimeout(idle);
         idle = setTimeout(() => fail2(Object.assign(new Error("传输超时"), { status: 504, code: "relay_timeout" })), cfg.idleMs);
       };
-      let settled = false;
       const fail2 = (e) => {
         if (settled) return;
         settled = true;
         clearTimeout(idle);
         upstream.destroy();
-        req.unpipe();
+        req.unpipe(m);
+        m.destroy();
         reject(e);
       };
+      // Count both directions. A cancelled request must not rearm the timer
+      // when a pending token-bucket wait resolves.
+      const m = meter(bucket, size, (n) => { touch(); usage.add(2 * n); });
       const upstream = lib.request(target, {
         agent: agents[target.protocol],
         method: "POST",
@@ -588,6 +616,7 @@ export function createRelay(cfg) {
         timeout: cfg.idleMs,
       }, (up) => {
         const chunks = [];
+        up.on("error", () => fail2(Object.assign(new Error("云盘响应中断"), { status: 502, code: "upstream" })));
         up.on("data", (c) => { if (chunks.length < 64) chunks.push(c); });
         up.on("end", () => {
           if (settled) return;
@@ -600,11 +629,9 @@ export function createRelay(cfg) {
       });
       upstream.on("error", (e) => fail2(Object.assign(new Error(`连接云盘失败：${e.message}`), { status: 502, code: "upstream" })));
       upstream.on("timeout", () => fail2(Object.assign(new Error("云盘响应超时"), { status: 504, code: "relay_timeout" })));
-      req.on("aborted", () => fail2(Object.assign(new Error("client aborted"), { status: 499 })));
+      signal.addEventListener("abort", () => fail2(signal.reason), { once: true });
       touch();
       upstream.write(mp.head);
-      // 进 + 出各算一次（服务商一般按双向合计计费）
-      const m = meter(bucket, size, (n) => { touch(); usage.add(2 * n); });
       m.on("error", (e) => fail2(e));
       m.on("end", () => { if (!settled) upstream.end(mp.tail); });
       req.pipe(m).pipe(upstream, { end: false });
@@ -645,7 +672,7 @@ export function createRelay(cfg) {
         if (!allowed) return send(res, 403, { error: "来源不被允许", code: "forbidden_origin" });
         res.writeHead(204, {
           "Access-Control-Allow-Methods": "POST, GET",
-          "Access-Control-Allow-Headers": "Content-Type, X-Upload-Session",
+          "Access-Control-Allow-Headers": "Content-Type, X-Upload-Session, X-Upload-Part",
           "Access-Control-Max-Age": "600",
         });
         return res.end();
@@ -653,7 +680,7 @@ export function createRelay(cfg) {
       if (!allowed) throw Object.assign(new Error("来源不被允许"), { status: 403, code: "forbidden_origin" });
       if (req.method === "GET" && url.pathname === "/health") {
         if (!isAdmin(req)) return send(res, 200, { ok: true }); // 公开只告诉「活着」，详细状态需要密钥
-        return send(res, 200, { ok: true, active: slots.active, queued: slots.queue.length, rateMbps: cfg.rateBytes / 125000, parts: stats.ok, failed: stats.failed, busy: stats.busy, bytes: stats.bytes, usage });
+        return send(res, 200, { ok: true, partHeader: true, active: slots.active, queued: slots.queue.length, rateMbps: cfg.rateBytes / 125000, parts: stats.ok, failed: stats.failed, busy: stats.busy, bytes: stats.bytes, usage });
       }
       if (req.method === "POST" && url.pathname === "/part") return await handlePart(req, res, url);
       if (req.method === "POST" && url.pathname === "/speedtest") return await speedtest(req, res);

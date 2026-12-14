@@ -9,6 +9,7 @@ export interface TrafficInfo {
   configured: boolean;
   /** false when the relay could not be reached (uploads then go through the Worker only). */
   available: boolean;
+  partHeader: boolean;
   quotaBytes: number;
   usedBytes: number;
   remainingBytes: number;
@@ -23,7 +24,7 @@ let cached: { at: number; url: string; info: TrafficInfo } | null = null;
 async function relayTraffic(env: Env): Promise<TrafficInfo> {
   const relay = relayConfig(env);
   const empty: TrafficInfo = {
-    configured: !!relay, available: false, quotaBytes: 0, usedBytes: 0, remainingBytes: 0, resetDay: 1, resetsAt: null, exceeded: false,
+    configured: !!relay, available: false, partHeader: false, quotaBytes: 0, usedBytes: 0, remainingBytes: 0, resetDay: 1, resetsAt: null, exceeded: false,
   };
   if (!relay) return empty;
   if (cached && cached.url === relay.url && Date.now() - cached.at < CACHE_MS) return cached.info;
@@ -33,7 +34,7 @@ async function relayTraffic(env: Env): Promise<TrafficInfo> {
       headers: { Authorization: `Bearer ${relay.secret}` },
       signal: AbortSignal.timeout(5000),
     });
-    const data = res.ok ? ((await res.json()) as { usage?: Record<string, unknown> }) : null;
+    const data = res.ok ? ((await res.json()) as { partHeader?: boolean; usage?: Record<string, unknown> }) : null;
     const u = data && data.usage;
     if (u) {
       const quota = Number(u.quotaBytes) || 0;
@@ -41,6 +42,7 @@ async function relayTraffic(env: Env): Promise<TrafficInfo> {
       info = {
         configured: true,
         available: true,
+        partHeader: data.partHeader === true,
         quotaBytes: quota,
         usedBytes: used,
         remainingBytes: quota ? Math.max(0, quota - used) : 0,

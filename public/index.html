@@ -8,36 +8,36 @@
   <title>猪云</title>
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
-  <script src="/app.js" defer></script>
+  <link rel="modulepreload" href="/upload/scheduler.js">
+  <link rel="modulepreload" href="/upload/transport.js">
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
 
 <!-- ============================== 登录 ============================== -->
 <div id="loginView" class="auth" hidden>
   <section class="auth-hero" aria-hidden="true">
+    <div class="brand"><img src="/logo.svg" alt=""><span>猪云</span></div>
     <div class="auth-hero-inner">
-      <div class="brand brand-light"><img src="/logo.svg" alt=""><span>猪云</span></div>
-      <h2>你的私有云盘<br>双通道极速上传</h2>
-      <ul class="hero-points">
-        <li><i data-icon="bolt"></i>高速通道与标准通道并行传输</li>
-        <li><i data-icon="shield"></i>账号权限隔离，链接签名可吊销</li>
-        <li><i data-icon="refresh"></i>断点续传，断网恢复后自动继续</li>
-      </ul>
+      <h2>你的私有云盘</h2>
+      <p>双通道上传，网络恢复后接着传。</p>
     </div>
-    <div class="hero-orbit"><span></span><span></span><span></span></div>
   </section>
   <section class="auth-main">
     <div class="auth-card">
       <div class="brand auth-mobile-brand"><img src="/logo.svg" alt=""><span>猪云</span></div>
-      <h1>登录</h1>
-      <p class="muted">使用管理员分配的账号登录</p>
+      <h1>欢迎回来</h1>
+      <p class="muted">请使用管理员分配的账号登录猪云</p>
       <form id="loginForm" autocomplete="on">
         <label class="field" for="loginUser">用户名</label>
-        <input id="loginUser" name="username" autocomplete="username" required maxlength="64">
+        <input id="loginUser" name="username" placeholder="输入用户名" autocomplete="username" required maxlength="64">
         <label class="field" for="loginPass">密码</label>
-        <input id="loginPass" name="password" type="password" autocomplete="current-password" required maxlength="256">
+        <div class="pass-wrap">
+          <input id="loginPass" name="password" type="password" placeholder="输入密码" autocomplete="current-password" required maxlength="256">
+          <button id="showPass" type="button" class="icon-btn" aria-label="显示密码" title="显示密码" aria-pressed="false"><i data-icon="eye"></i></button>
+        </div>
         <div id="loginError" class="error-text" role="alert"></div>
-        <button class="primary block" type="submit" id="loginSubmit">登录</button>
+        <button class="primary block" type="submit" id="loginSubmit">登录<i data-icon="arrowRight"></i></button>
       </form>
     </div>
   </section>
@@ -69,10 +69,12 @@
   <aside class="side">
     <div class="brand"><img src="/logo.svg" alt=""><span>猪云</span></div>
     <nav class="nav" aria-label="主导航">
-      <a class="nav-item" href="#/home" data-view="home"><i data-icon="home"></i><span>首页</span></a>
-      <a class="nav-item" href="#/files" data-view="files"><i data-icon="folder"></i><span>全部文件</span></a>
-      <button class="nav-item" type="button" id="resolveBtn"><i data-icon="link"></i><span>直链解析</span></button>
-      <a class="nav-item" href="#/admin" data-view="admin" id="navAdmin" hidden><i data-icon="shield"></i><span>管理后台</span></a>
+      <a class="nav-item" title="首页" aria-label="首页" href="#/home" data-view="home"><i data-icon="home"></i><span>首页</span></a>
+      <a class="nav-item" title="全部文件" aria-label="全部文件" href="#/files" data-view="files"><i data-icon="folder"></i><span>全部文件</span></a>
+      <button class="nav-item" title="传输列表" aria-label="传输列表" type="button" id="qTransfer" aria-controls="uploadPanel" aria-expanded="false"><i data-icon="transfer"></i><span>传输列表</span></button>
+      <div class="nav-sep"></div>
+      <button class="nav-item" title="直链解析" aria-label="直链解析" type="button" id="resolveBtn"><i data-icon="link"></i><span>直链解析</span></button>
+      <a class="nav-item" title="管理后台" aria-label="管理后台" href="#/admin" data-view="admin" id="navAdmin" hidden><i data-icon="shield"></i><span>管理后台</span></a>
     </nav>
     <div class="side-foot">
       <a class="side-meter" href="#/home" id="sideStorage">
@@ -93,10 +95,11 @@
       <div class="brand topbar-brand"><img src="/logo.svg" alt=""><span>猪云</span></div>
       <h1 class="topbar-title" id="pageTitle">首页</h1>
       <div class="topbar-actions">
-        <button class="icon-btn" id="transferBtn" type="button" title="传输列表" aria-label="传输列表"><i data-icon="transfer"></i><span class="dot-badge" id="transferBadge" hidden></span></button>
+        <button class="icon-btn" id="qResolve" type="button" title="直链解析" aria-label="直链解析"><i data-icon="link"></i></button>
+        <button class="transfer-link" id="transferBtn" aria-controls="uploadPanel" aria-expanded="false" type="button" title="传输列表" aria-label="传输列表"><i data-icon="transfer"></i><span class="dot-badge" id="transferBadge" hidden></span><span id="qTransferSub">传输列表</span></button>
         <button class="user-btn" id="userBtn" type="button" aria-haspopup="menu">
           <span class="avatar" id="userAvatar"></span>
-          <span class="user-meta"><span id="userName"></span><span id="userRole" class="role-badge"></span></span>
+          <span class="user-meta"><span id="userName"></span><span id="userRole" class="role-badge"></span></span><i data-icon="chevronDown"></i>
         </button>
       </div>
     </header>
@@ -104,14 +107,14 @@
     <!-- 首页 -->
     <section id="homeView" class="view" hidden>
       <div class="hello">
-        <div>
+        <div class="hello-copy">
           <h2 id="helloText">你好</h2>
-          <p class="muted" id="helloSub"></p>
-        </div>
-        <div class="hello-actions">
-          <button class="primary" id="homeUploadBtn" data-perm="write"><i data-icon="upload"></i>上传文件</button>
-          <button id="homeFolderBtn" class="dir-upload" data-perm="write"><i data-icon="folderUp"></i>上传文件夹</button>
-          <button id="homeMkdirBtn" data-perm="write"><i data-icon="folderPlus"></i>新建文件夹</button>
+          <p id="helloSub"></p>
+          <div class="hello-actions">
+            <button class="primary" id="homeUploadBtn" data-perm="write"><i data-icon="upload"></i>上传文件</button>
+            <button id="homeFolderBtn" class="dir-upload" data-perm="write"><i data-icon="folderUp"></i>上传文件夹</button>
+            <button class="primary" id="qFiles" hidden><i data-icon="folder"></i>浏览文件</button>
+          </div>
         </div>
       </div>
 
@@ -120,7 +123,7 @@
           <div class="stat-head">
             <span class="stat-icon"><i data-icon="database"></i></span>
             <span class="stat-title">云盘容量</span>
-            <button class="icon-btn small" id="storageReload" title="刷新" aria-label="刷新容量"><i data-icon="refresh"></i></button>
+            <button class="icon-btn small" id="storageReload" title="刷新容量和流量" aria-label="刷新容量和流量"><i data-icon="refresh"></i></button>
           </div>
           <div class="storage-body">
             <div class="ring" id="storageRing"></div>
@@ -136,7 +139,7 @@
         <article class="stat-card" id="trafficCard">
           <div class="stat-head">
             <span class="stat-icon bolt-icon"><i data-icon="bolt"></i></span>
-            <span class="stat-title">高速通道当月余量</span>
+            <span class="stat-title">高速通道余量</span>
             <span class="chip" id="trafficChip"></span>
             <label class="mini-switch" id="relaySwitch" title="使用高速通道（只对本浏览器生效）"><input type="checkbox" id="relayToggle" aria-label="使用高速通道" checked><span></span></label>
             <button class="icon-btn small" id="trafficHelp" type="button" title="什么是高速流量" aria-label="什么是高速流量"><i data-icon="info"></i></button>
@@ -147,24 +150,25 @@
               <div class="big"><span id="trafficLeft">—</span><small id="trafficQuota"></small></div>
               <div class="muted" id="trafficUsed"></div>
               <div class="seg-bar"><span class="fast-fill" id="trafficBar"></span></div>
-              <div class="fast-tip" id="trafficTip"><i data-icon="check"></i><span id="trafficNote">用完后仍可上传，只是速度变慢</span></div>
+              <div class="fast-tip" id="trafficTip"><i data-icon="check"></i><span id="trafficNote">流量用完后自动切换至标准通道</span></div>
             </div>
           </div>
         </article>
       </div>
 
-      <div class="quick-grid">
-        <button class="quick" id="qUpload" data-perm="write"><span class="q-ico blue"><i data-icon="upload"></i></span><span><b>上传文件</b><small>拖放或 Ctrl+V 粘贴</small></span></button>
-        <button class="quick" id="qFiles"><span class="q-ico amber"><i data-icon="folder"></i></span><span><b>全部文件</b><small>浏览和管理文件</small></span></button>
-        <button class="quick" id="qResolve"><span class="q-ico violet"><i data-icon="link"></i></span><span><b>直链解析</b><small>解析沃盘分享链接</small></span></button>
-        <button class="quick" id="qTransfer"><span class="q-ico teal"><i data-icon="transfer"></i></span><span><b>传输列表</b><small id="qTransferSub">暂无上传任务</small></span></button>
-      </div>
-
       <div class="section-head">
         <h3>我的文件夹</h3>
+        <button class="ghost small" id="homeMkdirBtn" data-perm="write"><i data-icon="folderPlus"></i>新建文件夹</button>
         <a href="#/files" class="link-btn">查看全部<i data-icon="chevronRight"></i></a>
       </div>
       <div class="folder-grid" id="homeFolders"></div>
+      <section id="homeFileSection" hidden>
+        <div class="section-head">
+          <h3>根目录文件</h3>
+          <button type="button" class="ghost small" id="openRoot">打开根目录<i data-icon="chevronRight"></i></button>
+        </div>
+        <div id="homeFiles" class="files-card"></div>
+      </section>
     </section>
 
     <!-- 文件 -->
@@ -180,23 +184,37 @@
               <button class="icon-btn" id="viewGrid" title="网格" aria-label="网格视图"><i data-icon="grid"></i></button>
             </div>
             <button class="icon-btn" id="reloadBtn" title="刷新" aria-label="刷新"><i data-icon="refresh"></i></button>
-            <button id="mkdirBtn" data-perm="write"><i data-icon="folderPlus"></i><span>新建文件夹</span></button>
-            <button id="folderUploadBtn" class="dir-upload" data-perm="write" title="上传整个文件夹（也可直接拖进页面）"><i data-icon="folderUp"></i><span>上传文件夹</span></button>
-            <button id="uploadBtn" class="primary" data-perm="write" title="也可拖放文件或文件夹到页面，或 Ctrl+V 粘贴上传"><i data-icon="upload"></i><span>上传</span></button>
+            <button id="mkdirBtn" aria-label="新建文件夹" data-perm="write"><i data-icon="folderPlus"></i><span>新建文件夹</span></button>
+            <button id="folderUploadBtn" aria-label="上传文件夹" class="dir-upload" data-perm="write" title="上传整个文件夹（也可直接拖进页面）"><i data-icon="folderUp"></i><span>上传文件夹</span></button>
+            <button id="uploadBtn" aria-label="上传" class="primary" data-perm="write" title="也可拖放文件或文件夹到页面，或 Ctrl+V 粘贴上传"><i data-icon="upload"></i><span>上传</span></button>
           </div>
           <div class="bulk-bar" id="bulkBar" hidden>
             <button class="icon-btn" id="bulkClear" title="取消选择" aria-label="取消选择"><i data-icon="x"></i></button>
             <span id="bulkCount" class="bulk-count"></span>
             <span class="spacer"></span>
-            <button class="small" id="bulkDownload"><i data-icon="download"></i><span>下载</span></button>
-            <button class="small" id="bulkShare" data-perm="share"><i data-icon="share"></i><span>分享</span></button>
-            <button class="small" id="bulkMove" data-perm="write"><i data-icon="move"></i><span>移动</span></button>
-            <button class="small" id="bulkCopy" data-perm="write"><i data-icon="copy"></i><span>复制</span></button>
-            <button class="small danger" id="bulkDelete" data-perm="write"><i data-icon="trash"></i><span>删除</span></button>
+            <button class="small" id="bulkDownload" aria-label="下载"><i data-icon="download"></i><span>下载</span></button>
+            <button class="small" id="bulkShare" aria-label="分享" data-perm="share"><i data-icon="share"></i><span>分享</span></button>
+            <button class="small" id="bulkMove" aria-label="移动" data-perm="write"><i data-icon="move"></i><span>移动</span></button>
+            <button class="small" id="bulkCopy" aria-label="复制" data-perm="write"><i data-icon="copy"></i><span>复制</span></button>
+            <button class="small danger" id="bulkDelete" aria-label="删除" data-perm="write"><i data-icon="trash"></i><span>删除</span></button>
           </div>
         </div>
+        <div class="file-tools" id="fileTools">
+          <label class="search-box">
+            <i data-icon="search"></i>
+            <input type="search" id="fileFilter" placeholder="筛选本页文件和文件夹" maxlength="255" aria-label="筛选本页文件和文件夹">
+          </label>
+          <span class="spacer"></span>
+          <span class="muted" id="filteredCount" role="status"></span>
+          <select id="sortFiles" aria-label="本页排序">
+            <option value="">默认排序</option>
+            <option value="name">名称 A–Z</option>
+            <option value="date">最新优先</option>
+            <option value="size">最大优先</option>
+          </select>
+        </div>
         <div class="list-head-row" id="listHead">
-          <label class="col-check"><input type="checkbox" id="checkAll" aria-label="全选"></label>
+          <label class="col-check"><input type="checkbox" id="checkAll" aria-label="全选本页筛选结果"></label>
           <span class="col-name">名称</span>
           <span class="col-size">大小</span>
           <span class="col-time">修改时间</span>
@@ -219,10 +237,7 @@
 
     <!-- 管理 -->
     <section id="adminView" class="view" hidden>
-      <div class="admin-head">
-        <h2>管理后台</h2>
-        <p class="muted">用户、权限、云盘账号与高速通道</p>
-      </div>
+      <h2 class="admin-head">管理后台</h2>
       <nav class="admin-tabs" id="adminTabs" aria-label="管理分类"></nav>
       <div class="admin-panel" id="adminPanel"></div>
     </section>
@@ -232,18 +247,18 @@
     <a href="#/home" data-view="home"><i data-icon="home"></i><span>首页</span></a>
     <a href="#/files" data-view="files"><i data-icon="folder"></i><span>文件</span></a>
     <button type="button" id="tabUpload" class="tab-upload" data-perm="write" aria-label="上传"><i data-icon="upload"></i></button>
-    <button type="button" id="tabTransfer"><i data-icon="transfer"></i><span>传输</span></button>
+    <button type="button" id="tabTransfer" aria-expanded="false" aria-controls="uploadPanel"><i data-icon="transfer"></i><span>传输</span></button>
     <a href="#/admin" data-view="admin" id="tabAdmin" hidden><i data-icon="shield"></i><span>管理</span></a>
     <button type="button" id="tabResolve" class="tab-resolve"><i data-icon="link"></i><span>解析</span></button>
   </nav>
 </div>
 
 <!-- ============================== 传输列表 ============================== -->
-<div id="uploadPanel" class="xfer" hidden>
+<div id="uploadPanel" class="xfer" role="region" aria-label="传输列表" hidden>
   <div class="xfer-head">
     <div class="xfer-ring" id="xferRing"></div>
     <div class="xfer-title">
-      <b id="uploadSummary">传输列表</b>
+      <b id="uploadSummary" role="status">传输列表</b>
       <small id="uploadSub" class="muted"></small>
     </div>
     <button class="icon-btn small" id="uploadPauseAll" title="全部暂停" aria-label="全部暂停" hidden><i data-icon="pause"></i></button>

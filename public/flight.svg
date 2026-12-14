@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 380" fill="none">
+  <defs>
+    <linearGradient id="fog" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity=".32"/>
+    </linearGradient>
+    <linearGradient id="far" x2=".15" y2="1">
+      <stop stop-color="#86bcfa"/><stop offset="1" stop-color="#c6e5ff"/>
+    </linearGradient>
+    <linearGradient id="near" x1=".7" y1="0" x2=".2" y2="1">
+      <stop stop-color="#619df3"/><stop offset="1" stop-color="#96cbff"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1=".8" x2="1" y2=".3">
+      <stop stop-color="#2761df"/><stop offset="1" stop-color="#539bff"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="1" y1=".6" x2="0" y2="0">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#d5efff"/>
+    </linearGradient>
+    <linearGradient id="sun" x1=".3" y1="0" x2=".5" y2="1">
+      <stop stop-color="#ffcf77"/><stop offset="1" stop-color="#fff2b4"/>
+    </linearGradient>
+    <path id="cloud" d="M0 36C1 24 13 17 26 20C32 1 56-7 73 9C91 1 110 12 111 29C121 26 133 30 136 36Z"/>
+    <path id="star" d="M0-12Q1-1 10 0Q1 1 0 12Q-1 1-10 0Q-1-1 0-12" fill="#fff"/>
+    <path id="tree" d="M0-48L-8-23H-5L-12-9H-8L-15 2H15L8-9H12L5-23H8Z"/>
+  </defs>
+  <circle cx="698" cy="132" r="67" fill="#fff" opacity=".17"/>
+  <circle cx="698" cy="132" r="54" fill="url(#sun)"/>
+  <g fill="url(#fog)">
+    <use href="#cloud" transform="translate(174 71) scale(.78)" opacity=".7"/>
+    <use href="#cloud" transform="translate(650 117) scale(1.36)"/>
+    <use href="#cloud" transform="translate(602 149) scale(.58)"/>
+    <use href="#cloud" transform="translate(323 151) scale(.46)" opacity=".7"/>
+    <use href="#cloud" transform="translate(30 198) scale(1.32)" opacity=".8"/>
+  </g>
+  <path d="M0 292Q100 236 238 295L388 253L455 271L591 215L627 228L755 184L800 195V380H0Z" fill="url(#far)" opacity=".7"/>
+  <path d="M0 298L85 255L109 266L172 242L302 295L382 284L475 313L568 275L621 258L694 278L800 231V380H0Z" fill="url(#near)" opacity=".65"/>
+  <path d="M0 308Q130 277 208 308T365 328Q443 305 536 329L800 307V380H0Z" fill="url(#fog)"/>
+  <g fill="#fff" opacity=".72">
+    <path d="M225 336h293l-67 4H305zM450 353h129l-23 3h-80zM305 363h99l-49 4z"/>
+  </g>
+  <path d="M800 258Q760 265 711 291C675 309 635 305 604 320L528 351H800Z" fill="url(#near)"/>
+  <path d="M0 275Q154 315 196 339L307 380H0Z" fill="url(#near)"/>
+  <g fill="#4f89e9">
+    <use href="#tree" transform="translate(709 321) scale(.52)"/>
+    <use href="#tree" transform="translate(741 317) scale(1.15)"/>
+    <use href="#tree" transform="translate(765 313) scale(.74)"/>
+    <use href="#tree" transform="translate(789 313) scale(1.68)"/>
+    <path d="M800 286Q755 305 660 334L541 380H800Z"/>
+  </g>
+  <g fill="#3672dc">
+    <use href="#tree" transform="translate(677 363) scale(.67)"/>
+    <use href="#tree" transform="translate(698 359) scale(1.02)"/>
+    <use href="#tree" transform="translate(720 357) scale(.72)"/>
+    <use href="#tree" transform="translate(755 344) scale(1.33)"/>
+    <path d="M800 318Q762 334 713 348L590 380H800Z"/>
+  </g>
+  <path d="M-20 276C82 269 207 292 280 222C334 169 258 137 242 197C222 273 357 272 461 169" stroke="#fff" stroke-width="3.5" stroke-dasharray="9 11" stroke-linecap="round"/>
+  <g stroke="#fff" stroke-linecap="round" stroke-width="3" opacity=".85">
+    <path d="M364 184l39-20m-10 30 32-15m-66-41 16-5"/>
+  </g>
+  <g stroke-linejoin="round">
+    <path d="M391 124 630 44 536 219 471 168Z" fill="url(#paper)" stroke="white" stroke-width="3"/>
+    <path d="m391 124 239-80-171 113Z" fill="#fff"/>
+    <path d="m459 157 171-113-147 121-11 42Z" fill="url(#blue)"/>
+    <path d="m472 207 11-42 25 25Z" fill="#204bbf"/>
+    <path d="M483 165 630 44 536 219Z" fill="url(#paper)" stroke="#fff" stroke-width="2"/>
+    <path d="m391 124 68 33 171-113-190 92Z" fill="#c1e2ff" opacity=".68"/>
+    <path d="m536 219 94-175-73 135Z" fill="#fff"/>
+  </g>
+  <use href="#star" x="395" y="69"/><use href="#star" transform="translate(599 197) scale(.75)"/>
+  <use href="#star" transform="translate(323 111) scale(.55)"/>
+  <g fill="#fff"><circle cx="585" cy="39" r="3"/><circle cx="612" cy="184" r="2.5"/><circle cx="378" cy="88" r="3"/></g>
+</svg>

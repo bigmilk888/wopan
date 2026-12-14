@@ -1,14 +1,15 @@
+import { registerUploadInit, type UploadToken } from "./upload-init";
 import { authorizeItems, openCap, openCaps } from "../auth/access";
 import type { ItemRef } from "../auth/caps";
 import { deriveKey, nowSeconds, signToken, verifyToken } from "../auth/keys";
-import { authenticate, hasPermission, requirePermission } from "../auth/session";
+import { hasPermission, requirePermission } from "../auth/session";
 import { timingSafeEqual, utf8 } from "../util/encoding";
 import { getAcl, getLinkVersion, getUser } from "../control/client";
-import { audit, auditUser, authed, wopanClient, type AuthedCtx, type Ctx } from "../context";
+import { audit, auditUser, authed, wopanClient, type AuthedCtx } from "../context";
 import { appSecret, bedLinkTtlDays, maxUploadBytes, relayConfig } from "../env";
 import { API_SECURITY_HEADERS, HttpError, contentDisposition, json, readJson } from "../http";
 import type { Router } from "../router";
-import { displayName, queryRef, str, validName } from "../validate";
+import { displayName, queryRef, validName } from "../validate";
 import { WopanClient } from "../wopan/client";
 import { PART_SIZE, commonHeaders, normalizeRedirectUrl } from "../wopan/protocol";
 
@@ -89,10 +90,6 @@ const BED_PROXY_CACHE_S = 3600;
 // ------------------------------------------------------------------ signed tokens
 
 interface BedToken { fid: string; n: string; u: string; v: number; exp: number }
-interface UploadToken {
-  u: string; dir: string; n: string; s: number; ct: string;
-  uid: string; tp: number; bn: string; exp: number;
-}
 
 // ------------------------------------------------------------------ routes
 
@@ -192,25 +189,7 @@ export function registerTransferRoutes(router: Router): void {
 
   // ---- uploads ---------------------------------------------------------------
 
-  router.on("POST", "/api/upload/init", async (ctx) => {
-    const a = await authed(ctx);
-    requirePermission(a.user, "write");
-    const body = await readJson(ctx.request);
-    const dir = await openCap(a, body.dir, 0);
-    const fileName = validName(body.fileName, "文件名");
-    const fileSize = Number(body.fileSize);
-    if (!Number.isSafeInteger(fileSize) || fileSize < 0) throw new HttpError(400, "文件大小无效", "bad_request");
-    if (fileSize === 0) throw new HttpError(400, "不支持上传 0 字节文件", "empty_file");
-    if (fileSize > maxUploadBytes(ctx.env)) throw new HttpError(413, "文件超过允许的最大大小", "payload_too_large");
-    const contentType = (str(body, "contentType", 128) || "application/octet-stream").replace(/[^\w.+/-]/g, "");
-    const ids = WopanClient.newUploadIds(fileSize);
-    const session = await signToken(await deriveKey(appSecret(ctx.env), "upload"), {
-      u: a.user.id, dir: dir.id, n: fileName, s: fileSize, ct: contentType,
-      uid: ids.uniqueId, tp: ids.totalPart, bn: ids.batchNo, exp: nowSeconds() + 24 * 3600,
-    } satisfies UploadToken);
-    const relay = relayConfig(ctx.env);
-    return json({ session, partSize: PART_SIZE, totalPart: ids.totalPart, ...(relay ? { relay: relay.url } : {}) });
-  });
+  registerUploadInit(router);
 
   router.on("POST", "/api/upload/part", async (ctx) => {
     const a = await authed(ctx);

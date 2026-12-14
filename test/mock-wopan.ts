@@ -93,6 +93,7 @@ export class MockWopan {
     this.seed();
     this.server = createServer((req, res) => {
       this.handle(req, res).catch((e) => {
+        if (req.aborted && e.code === "ECONNRESET") return; // 传输中暂停或取消
         console.error("mock error", e);
         res.writeHead(500).end(String(e));
       });

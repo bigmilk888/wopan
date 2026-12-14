@@ -91,6 +91,7 @@ describe("上传中转", () => {
     const t = JSON.parse(text);
     assert.equal(t.configured, true);
     assert.equal(t.available, true);
+    assert.equal(t.partHeader, true);
     assert.equal(t.quotaBytes, 0); // 测试中转未设上限
     assert.equal(typeof t.usedBytes, "number");
     assert.match(t.resetsAt, /^\d{4}-\d{2}-01T00:00:00\.000Z$/);
@@ -99,6 +100,40 @@ describe("上传中转", () => {
   it("upload/init 返回中转地址", async () => {
     const s = await init(admin, "probe.bin", 10);
     assert.equal(s.relay, main.url);
+  });
+
+  it("同目录批量初始化按顺序返回独立会话，单个错误不影响其余文件", async () => {
+    const dir = ref((await body(await admin.get("/api/me"))).root);
+    const files = [
+      { fileName: "batch-a.txt", fileSize: 3 },
+      { fileName: "empty", fileSize: 0 },
+      { fileName: "batch-b.txt", fileSize: 5 },
+    ];
+    const path = "/api/upload/init-batch";
+    for (const invalid of [[], Array(17).fill(files[0])]) {
+      assert.equal((await admin.post(path, { dir, files: invalid })).status, 400);
+    }
+    const response = await admin.post(path, { dir, files });
+    assert.equal(response.status, 200);
+    const { results: [a, error, b] } = await body(response);
+    assert.equal(error.code, "empty_file");
+    assert.equal(a.relay, main.url);
+    assert.notEqual(a.session, b.session);
+    assert.equal((await viaWorker(admin, a.session, 1, Buffer.from("abc"))).status, 200);
+    assert.equal((await viaRelay(main.url, b.session, 1, Buffer.from("12345"))).status, 200);
+    assert.equal(node("batch-a.txt")?.content.toString(), "abc");
+    assert.equal(node("batch-b.txt")?.content.toString(), "12345");
+  });
+
+  it("固定中转 URL 支持分片序号头，并拒绝与旧参数冲突的请求", async () => {
+    const s = await init(admin, "header-part.bin", 4);
+    const headers = { Origin: ORIGIN, "X-Upload-Session": s.session, "X-Upload-Part": "1" };
+    const options = await fetch(main.url + "/part", { method: "OPTIONS", headers: { Origin: ORIGIN } });
+    assert.match(options.headers.get("access-control-allow-headers") || "", /X-Upload-Part/i);
+    const request = { method: "POST", headers, body: Buffer.from("data") };
+    assert.equal((await fetch(main.url + "/part?part=2", request)).status, 400);
+    assert.equal((await fetch(main.url + "/part", request)).status, 200);
+    assert.equal(node("header-part.bin")?.content.toString(), "data");
   });
 
   it("全部分片走中转（并发、乱序），内容完整，且不消耗 Worker 分片请求", async () => {

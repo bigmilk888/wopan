@@ -9,10 +9,12 @@
     "mock": "node test/mock-wopan.ts --port 9931",
     "deploy": "npm run typecheck && npm test && wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --test-concurrency=1 test/*.test.ts"
+    "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "test:browser": "node test/browser-upload.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "latest",
+    "playwright-core": "^1.65.2",
     "typescript": "^5.5.4",
     "wrangler": "^4.0.0"
   }

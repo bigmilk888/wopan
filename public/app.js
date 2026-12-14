@@ -1,4 +1,5 @@
-'use strict';
+import { UploadScheduler, partSeconds } from './upload/scheduler.js';
+import { ApiError, sessionInitializer, sendPart } from './upload/transport.js';
 /*
  * 猪云前端。安全约定：
  *  - 所有用户/文件数据只通过 textContent / 属性写入 DOM，绝不使用 innerHTML。
@@ -40,6 +41,9 @@
     return el;
   }
   const ICONS = {
+    search: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0zM15.5 15.5 21 21',
+    arrowRight: 'M4 12h15m-6-6 6 6-6 6',
+    eyeOff: 'M3 3l18 18M10 5.7a10.5 10.5 0 0 1 11 6.3l-2.6 3.4M6.1 7C4.6 8.2 3 10.6 3 12c0 0 3.3 6.5 9 6.5 1.8 0 3.5-.5 5-1.5M9.8 9.8a3 3 0 0 0 4.4 4.4',
     home: 'M3.5 10.2 12 3.5l8.5 6.7V19a1.5 1.5 0 0 1-1.5 1.5h-4.5v-6h-5v6H5A1.5 1.5 0 0 1 3.5 19z',
     folder: 'M3 7.5A2.5 2.5 0 0 1 5.5 5h3.8l2.2 2.2h7A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z',
     folderUp: 'M3 7.5A2.5 2.5 0 0 1 5.5 5h3.8l2.2 2.2h7A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5zM12 17v-6.5M9.2 13.2 12 10.4l2.8 2.8',
@@ -138,20 +142,13 @@
     loadSeq: 0,
     viewMode: (() => { try { return localStorage.getItem('wopan.viewMode') === 'grid' ? 'grid' : 'list'; } catch (_) { return 'list'; } })(),
     homeFolders: null,
+    homeSeq: 0,
   };
   const can = (perm) => !!state.user && state.user.permissions.includes(perm);
   const currentDir = () => state.stack[state.stack.length - 1];
   const refOf = (it) => ({ id: it.id, fid: it.fid, type: it.type, parent: it.parent, cap: it.cap });
 
   // ------------------------------------------------------------------ API
-  class ApiError extends Error {
-    constructor(status, message, code) {
-      super(message);
-      this.status = status;
-      this.code = code;
-    }
-  }
-
   // 文件列表本地缓存：返回上级、重进文件夹时 60 秒内直接用缓存（不发请求）；1–10 分钟内先显示缓存、后台刷新。
   // 任何写操作（上传、删除、重命名、移动、新建等）都会清空缓存；「刷新」按钮总是重新拉取。
   const LIST_FRESH_MS = 60 * 1000;
@@ -160,7 +157,7 @@
   const listKey = (dir, page) => `${state.user ? state.user.id : ''}|${dir.id}|${page}|${state.pageSize}`;
 
   async function api(method, path, body, opts = {}) {
-    if (method !== 'GET') listCache.clear();
+    if (method !== 'GET' && !path.startsWith('/api/upload/init')) listCache.clear();
     const headers = { 'X-Wopan-Request': '1' };
     let payload;
     if (body !== undefined) {
@@ -285,7 +282,9 @@
     if (e.key !== 'Escape') return;
     if (openMenuEl) return closeMenu();
     const top = modalStack[modalStack.length - 1];
-    if (top) top.close();
+    if (top) return top.close();
+    if (panelOpen) return closePanel();
+    if (view === 'files' && state.selected.size) $('bulkClear').click();
   });
 
   function showOneTimePassword(username, password) {
@@ -373,6 +372,40 @@
     while (modalStack.length) modalStack[modalStack.length - 1].close();
   }
   function showLogin(message) {
+    if (state.user) {
+      for (const task of [...uploads.queue, ...uploads.activeTasks]) {
+        task.cancelled = true;
+        task.run?.abort();
+      }
+      for (const g of uploads.groups) { clearInterval(g.ticker); g.cancelled = true; }
+      uploads.groups.clear();
+      uploads.singles.clear();
+      uploads.queue.length = 0;
+      uploads.batchDone = 0;
+      clearTimeout(uploads.statsTimer);
+      clearTimeout(uploads.reloadTimer);
+      clearInterval(uploadsTimer);
+      $('uploadList').replaceChildren();
+      panelOpen = false;
+      state.root = null;
+      state.listPage = '';
+      state.visible = [];
+      state.homeFolders = null;
+      $('homeFolders').replaceChildren();
+      $('adminPanel').replaceChildren();
+      $('rows').replaceChildren();
+      stats = {};
+      renderStorage();
+      renderTraffic();
+      state.stack = [];
+      state.items = [];
+      state.selected.clear();
+      state.loadSeq++;
+      state.homeSeq++;
+      listCache.clear();
+      $('homeFiles').replaceChildren();
+      $('homeFileSection').hidden = true;
+    }
     state.user = null;
     hideApp();
     $('passwordView').hidden = true;
@@ -417,6 +450,13 @@
     }
   });
 
+  $('showPass').onclick = () => {
+    const visible = $('loginPass').type === 'password';
+    $('loginPass').type = visible ? 'text' : 'password';
+    $('showPass').setAttribute('aria-pressed', String(visible));
+    setBtnIcon($('showPass'), visible ? 'eyeOff' : 'eye', visible ? '隐藏密码' : '显示密码');
+  };
+
   $('loginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     $('loginError').textContent = '';
@@ -424,6 +464,7 @@
     try {
       await api('POST', '/api/auth/login', { username: $('loginUser').value.trim(), password: $('loginPass').value }, { allow401: true });
       $('loginPass').value = '';
+      if ($('loginPass').type === 'text') $('showPass').click();
       await boot();
     } catch (err) {
       $('loginError').textContent = err.message;
@@ -455,6 +496,8 @@
     $('userAvatar').textContent = (me.user.username || '?').slice(0, 1);
     $('userRole').textContent = ROLE_LABEL[me.user.role] || me.user.role;
     $('userRole').className = `role-badge ${me.user.role}`;
+    $('qFiles').hidden = can('write');
+    $('qResolve').hidden = !can('admin');
     $('navAdmin').hidden = !can('admin');
     $('tabAdmin').hidden = !can('admin');
     document.querySelectorAll('[data-perm]').forEach((el) => { el.hidden = !can(el.dataset.perm); });
@@ -463,7 +506,7 @@
     }
     renderPendingUploads();
     showView(currentRoute());
-    loadStats();
+    if (view !== 'home') loadStats();
   }
   const ROLE_LABEL = { admin: '管理员', editor: '编辑', viewer: '只读' };
 
@@ -485,42 +528,55 @@
     const changed = v !== view;
     view = v;
     for (const k of Object.keys(VIEWS)) $(`${k}View`).hidden = k !== v;
-    document.querySelectorAll('[data-view]').forEach((el) => el.classList.toggle('active', el.dataset.view === v));
+    document.querySelectorAll('[data-view]').forEach((el) => {
+      el.classList.toggle('active', el.dataset.view === v);
+      if (el.dataset.view === v) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
+    });
     $('pageTitle').textContent = VIEWS[v];
     document.title = `${VIEWS[v]} · 猪云`;
     closeMenu();
     if (v === 'home') renderHome();
     if (v === 'files') load(state.page, false, true);
     if (v === 'admin') openAdmin();
+    else {
+      clearInterval(uploadsTimer);
+      $('adminPanel').replaceChildren();
+    }
     if (changed) window.scrollTo(0, 0);
   }
   // 上传目标：在文件页上传到当前文件夹，其它页面上传到根目录。
   const uploadDir = () => (view === 'files' && currentDir() ? currentDir() : state.root);
 
   // ------------------------------------------------------------------ home
-  const stats = { account: null, accountAt: 0, accountErr: '', traffic: null, trafficAt: 0 };
-  function loadStats(force = false) {
-    loadAccount(force);
-    loadTraffic(force);
-  }
-  async function loadAccount(force = false) {
-    if (!force && stats.account && Date.now() - stats.accountAt < 5 * 60e3) return renderStorage();
-    try {
-      stats.account = await api('GET', '/api/account');
-      stats.accountAt = Date.now();
-      stats.accountErr = '';
-    } catch (e) {
-      stats.accountErr = e.message;
+  // Deduplicate startup, navigation and upload refreshes within one login.
+  // A late response must never replace a new account's dashboard.
+  let stats = {};
+  function loadStat(key, ttl, render, force) {
+    const snapshot = stats;
+    const pending = key + 'Pending';
+    if (snapshot[pending]) return snapshot[pending];
+    if (!force && snapshot[key] && Date.now() - snapshot[key + 'At'] < ttl) {
+      render();
+      return Promise.resolve(true);
     }
-    renderStorage();
+    snapshot[pending] = api('GET', '/api/' + key).then(data => {
+      snapshot[key] = data;
+      snapshot[key + 'At'] = Date.now();
+      snapshot[key + 'Err'] = '';
+      return true;
+    }, error => {
+      snapshot[key + 'Err'] = error.message;
+      return false;
+    }).finally(() => {
+      delete snapshot[pending];
+      if (snapshot === stats) render();
+    });
+    return snapshot[pending];
   }
-  async function loadTraffic(force = false) {
-    if (!force && stats.traffic && Date.now() - stats.trafficAt < 60e3) return renderTraffic();
-    try {
-      stats.traffic = await api('GET', '/api/traffic');
-      stats.trafficAt = Date.now();
-    } catch (_) { /* 保留上次的数据 */ }
-    renderTraffic();
+  const loadTraffic = force => loadStat('traffic', 60e3, renderTraffic, force);
+  function loadStats(force = false) {
+    return Promise.all([loadStat('account', 300e3, renderStorage, force), loadTraffic(force)]);
   }
 
   const storageRing = makeRing({ size: 112, stroke: 10 });
@@ -534,6 +590,13 @@
   function renderStorage() {
     const d = stats.account;
     if (!d) {
+      storageRing.set(0);
+      ringLabel.replaceChildren();
+      $('storageLegend').replaceChildren();
+      $('storageSeg').replaceChildren();
+      $('sideStorageFoot').textContent = '';
+      $('sideStorageBar').style.width = '0%';
+      $('storageTotal').textContent = '';
       $('storageUsed').textContent = '—';
       $('storageFree').textContent = stats.accountErr || '加载中…';
       $('sideStorageText').textContent = '—';
@@ -568,14 +631,15 @@
   // 高速流量（上传中转的月流量）的状态文字：考虑服务端数据和本机记录的暂停状态。
   function trafficState() {
     const t = stats.traffic;
+    if (!t && stats.trafficErr) return { key: 'down', chip: '获取失败', cls: 'bad', note: '暂时无法读取流量，请稍后刷新' };
     if (!t) return { key: 'loading' };
     if (!t.configured) return { key: 'off', chip: '未启用', cls: 'warn', note: '管理员未开启高速通道，上传全部走标准通道（速度较慢），功能不受影响。' };
-    if (relay.off) return { key: 'manual', chip: '已关闭', cls: 'warn', note: '已关闭，上传全走标准通道（较慢）。开关只对本浏览器生效' };
+    if (relay.off) return { key: 'manual', chip: '已关闭', cls: 'warn', note: '本浏览器已关闭高速通道，上传使用标准通道' };
     if (!t.available) return { key: 'down', chip: '连接中断', cls: 'bad', note: '高速通道暂时连不上，上传自动改走标准通道，可以照常上传，只是速度变慢。' };
     if (t.exceeded || (t.quotaBytes && t.remainingBytes <= 0)) return { key: 'empty', chip: '已用完', cls: 'bad', note: `本月高速流量已用完。上传仍可正常使用，只是速度变慢；${resetText(t)}恢复高速。` };
     if (Date.now() < relay.downUntil) return { key: 'paused', chip: '暂停中', cls: 'warn', note: `${relay.reason || '高速通道暂停'}，本机暂时只走标准通道（速度变慢），稍后自动恢复。` };
     if (t.quotaBytes && t.remainingBytes < t.quotaBytes * 0.1) return { key: 'low', chip: '即将用完', cls: 'warn', note: '快用完了，用完后仍可上传，只是速度变慢' };
-    return { key: 'ok', chip: '可用', cls: 'ok', note: '用完后仍可上传，只是速度变慢' };
+    return { key: 'ok', chip: '可用', cls: 'ok', note: '用完后自动切换至标准通道' };
   }
   function resetText(t) {
     const d = t && t.resetsAt ? new Date(t.resetsAt) : null;
@@ -601,12 +665,12 @@
     const t = stats.traffic;
     const st = trafficState();
     const chip = $('trafficChip');
-    $('relaySwitch').hidden = !t || !t.configured;
+    $('relaySwitch').hidden = !can('write') || !t || !t.configured;
     $('relayToggle').checked = !relay.off;
     $('trafficCard').classList.toggle('relay-off', relay.off);
     chip.textContent = st.chip || '';
     chip.className = `chip ${st.cls || ''}`;
-    $('trafficNote').textContent = st.note || '用完后仍可上传，只是速度变慢';
+    $('trafficNote').textContent = st.note || '正在获取高速通道状态…';
     $('trafficTip').className = `fast-tip ${st.cls === 'ok' ? '' : st.cls || ''}`;
     $('trafficTip').querySelector('i[data-icon]').replaceChildren(iconSvg(st.cls === 'ok' || !st.cls ? 'check' : 'info'));
     $('sideTraffic').hidden = !t || !t.configured;
@@ -647,14 +711,19 @@
     const hr = new Date().getHours();
     return hr < 5 ? '夜深了' : hr < 11 ? '早上好' : hr < 13 ? '中午好' : hr < 18 ? '下午好' : '晚上好';
   }
-  async function renderHome(force = false) {
+  function renderGreeting() {
     $('helloText').textContent = `${greeting()}，${state.user.username}`;
-    $('helloSub').textContent = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
+    $('helloSub').textContent = !can('write') ? '查看、预览和下载你有权限访问的文件'
+      : isTouch() ? '选择文件上传到根目录' : '拖放文件或文件夹到此处，或粘贴文件上传到根目录';
+  }
+  async function renderHome(force = false) {
+    renderGreeting();
     renderStorage();
     renderTraffic();
     loadStats(force);
     const box = $('homeFolders');
     const root = state.root;
+    const seq = ++state.homeSeq;
     const key = listKey(root, 0);
     const hit = !force && listCache.get(key);
     let data = hit && Date.now() - hit.at < LIST_STALE_MS ? hit.data : null;
@@ -662,16 +731,27 @@
       if (!state.homeFolders) box.replaceChildren(...Array.from({ length: 6 }, () => h('div', { class: 'skeleton' })));
       try {
         data = await api('GET', `/api/list?${qs(root, { page: '0', pageSize: String(state.pageSize) })}`);
+        if (seq !== state.homeSeq || root !== state.root) return;
         listCache.set(key, { data, at: Date.now() });
       } catch (e) {
+        if (seq !== state.homeSeq || root !== state.root) return;
+        $('homeFileSection').hidden = true;
         box.replaceChildren(h('div', { class: 'folder-empty error-text', text: e.message }));
         return;
       }
     }
     state.homeFolders = data.items.filter((i) => i.type === 0).slice(0, 12);
     if (view !== 'home') return;
+    const files = data.items.filter(i => i.type === 1).slice(0, 6);
+    $('homeFileSection').hidden = !files.length;
+    $('homeFiles').replaceChildren(...files.map(it => h('div', { class: 'home-file' },
+      h('img', { src: iconFor(it), alt: '' }),
+      h('button', { class: 'name-btn', text: it.name, title: it.name, onclick: () => preview(it) }),
+      h('span', { class: 'muted', text: formatSize(it.size) }),
+      h('span', { class: 'muted file-date', text: formatTime(it.createTime) }),
+      iconBtn('download', `下载 ${it.name}`, () => download(it), 'small'))));
     if (!state.homeFolders.length) {
-      box.replaceChildren(h('div', { class: 'folder-empty' }, '还没有文件夹', can('write') ? h('div', null, h('button', { class: 'small', onclick: () => mkdirIn(state.root) }, icon('folderPlus'), '新建文件夹')) : null));
+      box.replaceChildren(h('div', { class: 'folder-empty', text: data.hasMore ? '本页没有文件夹，可在全部文件中继续浏览' : '根目录中还没有文件夹' }));
       return;
     }
     box.replaceChildren(...state.homeFolders.map((f) => h('button', {
@@ -723,6 +803,13 @@
     if (!dir) return;
     const seq = ++state.loadSeq;
     const key = listKey(dir, page);
+    if (key !== state.listPage) {
+      state.listPage = key;
+      $('fileFilter').value = '';
+      state.selected.clear();
+      renderBulk();
+    }
+    state.loading = false;
     const hit = cached ? listCache.get(key) : null;
     const age = hit ? Date.now() - hit.at : Infinity;
     if (!cached) listCache.delete(key);
@@ -754,7 +841,9 @@
       state.page = data.page;
       state.hasMore = data.hasMore;
       // 后台刷新时保留用户已勾选的项目（仍存在的）
-      if (hit) { for (const id of [...state.selected.keys()]) if (!data.items.some((x) => x.id === id)) state.selected.delete(id); } else state.selected.clear();
+      if (hit) {
+        state.selected = new Map(data.items.filter(x => state.selected.has(x.id)).map(x => [x.id, x]));
+      } else state.selected.clear();
       render();
     } catch (err) {
       if (seq !== state.loadSeq) return;
@@ -799,13 +888,31 @@
     $('pagePrev').hidden = $('pageNext').hidden = state.page === 0 && !state.hasMore;
   }
 
+  const byName = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+  function visibleItems() {
+    const query = $('fileFilter').value.trim().toLocaleLowerCase();
+    const items = state.items.filter(it => it.name.toLocaleLowerCase().includes(query));
+    const order = $('sortFiles').value;
+    if (order) items.sort((a, b) => a.type - b.type || (order === 'size' ? b.size - a.size
+      : order === 'date' ? String(b.createTime).localeCompare(String(a.createTime)) : 0) || byName.compare(a.name, b.name));
+    return items;
+  }
+  $('fileFilter').oninput = () => { state.selected.clear(); render(); };
+  $('sortFiles').onchange = () => render();
+  window.matchMedia('(max-width: 760px)').addEventListener('change', () => {
+    if (!state.user) return;
+    if (view === 'files' && !state.loading && !$('fileTools').hidden) render();
+    if (view === 'home') renderGreeting();
+  });
+
   function renderBulk() {
     const n = state.selected.size;
     $('bulkBar').hidden = n === 0;
     $('toolbar').hidden = n > 0;
     $('bulkCount').textContent = `已选 ${n} 项`;
-    $('checkAll').checked = n > 0 && n === state.items.length;
-    $('checkAll').indeterminate = n > 0 && n < state.items.length;
+    const count = state.visible?.length || 0;
+    $('checkAll').checked = n > 0 && n === count;
+    $('checkAll').indeterminate = n > 0 && n < count;
   }
 
   const isTouch = () => window.matchMedia('(max-width: 760px)').matches;
@@ -881,10 +988,14 @@
   }
 
   function renderLoading() {
+    $('fileTools').hidden = $('listHead').hidden = true;
+    renderCrumbs();
     $('rows').className = 'rows';
     $('rows').replaceChildren(h('div', { class: 'loading-rows' }, ...Array.from({ length: 6 }, () => h('div', { class: 'skeleton' }))));
   }
   function renderError(message) {
+    $('fileTools').hidden = $('listHead').hidden = true;
+    renderCrumbs();
     $('rows').className = 'rows';
     $('rows').replaceChildren(h('div', { class: 'empty-state' }, icon('warn'), h('b', { text: '加载失败' }), h('span', { class: 'error-text', text: message }),
       h('button', { onclick: () => load(state.page) }, icon('refresh'), '重试')));
@@ -895,10 +1006,19 @@
     const grid = state.viewMode === 'grid' && !isTouch(); // 手机上固定用列表
     const box = $('rows');
     box.className = `rows${grid ? ' grid' : ''}`;
-    $('listHead').hidden = grid || !state.items.length;
+    const items = visibleItems();
+    state.visible = items;
+    $('fileTools').hidden = !state.items.length;
+    $('filteredCount').textContent = $('fileFilter').value ? `${items.length} 项` : '';
+    $('listHead').hidden = grid || !items.length;
     $('viewList').classList.toggle('active', !grid);
     $('viewGrid').classList.toggle('active', grid);
-    box.replaceChildren(...(state.items.length ? state.items.map((it) => (grid ? gridItem(it) : rowItem(it))) : [emptyState()]));
+    $('viewList').setAttribute('aria-pressed', String(!grid));
+    $('viewGrid').setAttribute('aria-pressed', String(grid));
+    if (items.length) box.replaceChildren(...items.map(grid ? gridItem : rowItem));
+    else if (!state.items.length) box.replaceChildren(emptyState());
+    else box.replaceChildren(h('div', { class: 'empty-state' }, h('b', { text: '本页没有匹配项' }),
+      h('button', { onclick: () => { $('fileFilter').value = ''; render(); $('fileFilter').focus(); } }, '清除筛选')));
     renderBulk();
     renderPager();
   }
@@ -927,6 +1047,7 @@
   $('pageNext').onclick = () => { if (state.hasMore) load(state.page + 1, false, true); };
   $('pageSize').onchange = () => { state.pageSize = Number($('pageSize').value) || 50; load(0); };
   const setViewMode = (mode) => {
+    if (state.loading || $('fileTools').hidden) return;
     state.viewMode = mode;
     try { localStorage.setItem('wopan.viewMode', mode); } catch (_) { /* ignore */ }
     render();
@@ -935,7 +1056,7 @@
   $('viewGrid').onclick = () => setViewMode('grid');
   $('checkAll').onchange = (e) => {
     state.selected.clear();
-    if (e.target.checked) for (const it of state.items) state.selected.set(it.id, it);
+    if (e.target.checked) for (const it of state.visible) state.selected.set(it.id, it);
     render();
   };
   $('bulkClear').onclick = () => { state.selected.clear(); render(); };
@@ -1639,25 +1760,13 @@
   // connRate：实测的「Worker → 云盘」单连接上传速度（字节/秒），初始保守按 0.2 MB/s，之后用本机保存的实测值。
   const savedRate = Number((() => { try { return localStorage.getItem('wopan.connRate'); } catch (_) { return 0; } })());
   const uploads = { singles: new Set(), groups: new Set(), queue: [], active: 0, max: 3, reloadTimer: null, running: new Set(), activeTasks: new Set(), connRate: savedRate > 16 * 1024 && savedRate < 64 * 1024 * 1024 ? savedRate : 0.2 * 1024 * 1024 };
-  // 单个文件同时上传的分片数，以及所有文件合计同时在传的分片上限。
-  // 实测：每个分片单连接约 0.3 MB/s，9 路并发时单片耗时不变，云盘也接受乱序分片。
-  // Worker 并发：有中转时 8 片；中转不可用（未配置、暂停、流量用完）时全走 Worker，提高到 12 片。
-  const PART_CONCURRENCY = 12;
-  const WORKER_SLOTS_WITH_RELAY = 8;
-  const WORKER_SLOTS_ALONE = 12;
-  // 上传中转（可选）：服务器到云盘快得多。每个浏览器最多同时 RELAY_SLOTS 个分片走中转。
-  // relay.rate 为实测的中转单连接速度（字节/秒）。暂停状态记在本机，刷新页面后仍然有效。
-  const RELAY_SLOTS = 6;
   const RELAY_DOWN_KEY = 'wopan.relayDown.v2'; // v2：旧规则（按单连接速度判「太慢/限速」）留下的暂停全部作废
   const savedRelayRate = Number((() => { try { return localStorage.getItem('wopan.relayRate'); } catch (_) { return 0; } })());
   const savedRelayDown = (() => { try { return JSON.parse(localStorage.getItem(RELAY_DOWN_KEY) || 'null') || {}; } catch (_) { return {}; } })();
   const relay = {
-    active: 0,
-    configured: false,
     downUntil: Number(savedRelayDown.until) || 0,
     level: Number(savedRelayDown.level) || 0,   // 连续连不上的次数，暂停时间逐级延长
     reason: savedRelayDown.reason || '',
-    samples: 0,
     rate: savedRelayRate > 64 * 1024 && savedRelayRate < 512 * 1024 * 1024 ? savedRelayRate : 1.5 * 1024 * 1024,
   };
   const RELAY_OFF_KEY = 'wopan.relayOff';
@@ -1669,7 +1778,7 @@
     try { if (off) localStorage.setItem(RELAY_OFF_KEY, '1'); else localStorage.removeItem(RELAY_OFF_KEY); } catch (_) { /* ignore */ }
     $('relayToggle').checked = !off;
     renderTraffic();
-    if (!off) relayWake();
+    scheduler.wake();
     toast(off ? '已关闭高速通道，上传全部走标准通道' : '已开启高速通道');
   }
   const saveRelayDown = () => {
@@ -1680,6 +1789,9 @@
     const until = Date.now() + ms;
     if (until > relay.downUntil) { relay.downUntil = until; relay.reason = reason; }
     saveRelayDown();
+    renderTraffic();
+    clearTimeout(relay.timer);
+    relay.timer = setTimeout(() => { renderTraffic(); scheduler.wake(); }, relay.downUntil - Date.now());
   };
   // 连不上：60 秒 → 5 分钟 → 30 分钟 → 2 小时，逐级延长；成功一次就清零。
   const RELAY_BACKOFF_MS = [60e3, 5 * 60e3, 30 * 60e3, 2 * 3600e3];
@@ -1689,43 +1801,25 @@
     saveRelayDown();
   };
   const relayOk = () => {
-    if (relay.level || relay.reason) { relay.level = 0; relay.reason = ''; saveRelayDown(); }
+    if (Date.now() >= relay.downUntil && (relay.level || relay.reason)) { relay.level = 0; relay.reason = ''; saveRelayDown(); }
   };
-  // 中转名额空出来时立即唤醒等待的分片（不用干等轮询间隔，小文件多时差别明显）
-  const relayWaiters = new Set();
-  const relayWait = (ms = 300) => new Promise((resolve) => {
-    const done = () => { clearTimeout(t); relayWaiters.delete(done); resolve(); };
-    const t = setTimeout(done, ms);
-    relayWaiters.add(done);
+  const initUpload = sessionInitializer(api);
+  const rates = () => ({ worker: uploads.connRate, relay: relay.rate, calibrated: uploads.connCalibrated });
+  const scheduler = new UploadScheduler({
+    rates, relayReady: relayUp, online: () => navigator.onLine,
+    relayFailed(e) {
+      // Multiple failures in the same wave should advance backoff only once.
+      if (e.code === 'relay_quota') {
+        pauseRelay(6 * 3600e3, '本月高速流量已用完');
+        if (!relay.quotaToast) toast('高速流量已用完，已切换到标准通道', 'error', 6000);
+        relay.quotaToast = true;
+      } else if (Date.now() < relay.downUntil) return;
+      else if (e.code === 'relay_busy' || e.status === 429) pauseRelay(60000, '高速通道繁忙');
+      else if (!e.status || e.status >= 500) relayUnreachable(e.code === 'timeout' ? '高速通道超时' : '高速通道暂时不可用');
+    },
   });
-  const relayWake = () => { for (const f of [...relayWaiters]) f(); };
-  // 所有文件正在走中转的分片：判断「中转线路慢」要看合计速度，而不是单个连接——
-  // 多个文件同时传时，本机上行带宽被很多连接分摊，单个连接慢不代表中转有问题。
-  const liveCopies = new Set(); // 所有文件正在传的分片（两个通道）
-  const copyRate = (c, now = Date.now()) => c.loaded / Math.max(1, (now - c.sentAt) / 1000);
-  // 所有正在上传的文件里还没开始传的分片：用来估算「排队等中转」要多久
-  const pendingParts = new Set();
-  const relayBacklogBytes = () => {
-    let n = 0;
-    for (const p of pendingParts) for (const i of p.queue) n += p.partBytes(i);
-    return n;
-  };
-  const workerSlotLimit = () => (relay.configured && Date.now() >= relay.downUntil ? WORKER_SLOTS_WITH_RELAY : WORKER_SLOTS_ALONE);
-  const MAX_PARTS_IN_FLIGHT = WORKER_SLOTS_WITH_RELAY; // 用于估算 Worker 合计速度
-  const partSlots = { active: 0, waiters: [] };
-  const acquirePartSlot = () => {
-    if (partSlots.active < workerSlotLimit()) { partSlots.active++; return Promise.resolve(); }
-    return new Promise((resolve) => partSlots.waiters.push(resolve));
-  };
-  const releasePartSlot = () => {
-    // 上限可能变化（中转恢复后降到 8）：超过上限时不把名额交给排队者。
-    if (partSlots.waiters.length && partSlots.active <= workerSlotLimit()) partSlots.waiters.shift()();
-    else partSlots.active--;
-  };
-  // 中转暂停期间上限升到 12：定时唤醒排队者。
-  setInterval(() => {
-    while (partSlots.waiters.length && partSlots.active < workerSlotLimit()) { partSlots.active++; partSlots.waiters.shift()(); }
-  }, 1000);
+  window.addEventListener('online', () => { scheduler.wake(); updateSummary(); });
+  window.addEventListener('offline', updateSummary);
 
   // ---- 断点续传：每个文件的上传会话和已完成分片记在本机，刷新/断网后可从断点继续。
   // 上传会话由服务端签发、绑定当前用户和目标目录，24 小时有效；这里按 23 小时过期。
@@ -1758,89 +1852,22 @@
   });
 
   // ------------------------------------------------------------------ 传输列表 UI
-  // 双通道动画：上方是高速通道（中转），下方是标准通道（Worker），两条通道里流动的光点速度跟随实时速度。
-  const flows = new Set();
-  let flowRaf = 0;
-  let flowLast = 0;
-  function flowTick(t) {
-    const dt = flowLast ? Math.min(0.1, (t - flowLast) / 1000) : 0;
-    flowLast = t;
-    for (const f of flows) f.step(dt);
-    flowRaf = flows.size && !$('uploadPanel').hidden && !document.hidden ? requestAnimationFrame(flowTick) : 0;
-    if (!flowRaf) flowLast = 0;
-  }
-  const kickFlows = () => { if (!flowRaf && flows.size && !$('uploadPanel').hidden && !document.hidden) flowRaf = requestAnimationFrame(flowTick); };
-  document.addEventListener('visibilitychange', kickFlows);
-  // 光点速度（路径单位/秒，整条通道约 300）：对数映射，慢速也看得出在动，快速时明显更快。
-  const laneSpeed = (bps) => (bps > 0 ? 34 + 58 * Math.log2(1 + bps / 1048576) : 0);
-
-  function makeFlow() {
-    const id = `fl${++svgUid}`;
-    const FAST = 'M41 42C78 42 86 18 124 18H236C274 18 282 42 319 42';
-    const STD = 'M41 42C78 42 86 66 124 66H236C274 66 282 42 319 42';
-    const lane = (d, cls, extra = {}) => svg('path', { d, class: cls, pathLength: 300, ...extra });
-    const grad = `url(#${id})`;
-    const fastFlow = lane(FAST, 'lane-flow lane-fast', { stroke: grad });
-    const stdFlow = lane(STD, 'lane-flow lane-std');
-    const comet = lane(FAST, 'comet');
-    const fastLabel = svg('text', { x: 128, y: 37, class: 'lane-label fast' }, '高速通道');
-    const fastRate = svg('text', { x: 176, y: 37, class: 'lane-rate' });
-    const stdLabel = svg('text', { x: 128, y: 54, class: 'lane-label std' }, '标准通道');
-    const stdRate = svg('text', { x: 176, y: 54, class: 'lane-rate' });
-    const sparks = [[-10, -6], [10, -7], [1, -12]].map(([dx, dy]) => {
-      const c = svg('circle', { cx: 180, cy: 18, r: 1.7, class: 'spark' });
-      c.style.setProperty('--dx', `${dx}px`);
-      c.style.setProperty('--dy', `${dy}px`);
-      return c;
-    });
-    const el = svg('svg', { viewBox: '0 0 360 84', 'aria-hidden': 'true' },
-      svg('defs', null, svg('linearGradient', { id, gradientUnits: 'userSpaceOnUse', x1: 41, y1: 0, x2: 319, y2: 0 },
-        svg('stop', { offset: 0, 'stop-color': '#2f6bff' }), svg('stop', { offset: 0.5, 'stop-color': '#7b5cff' }), svg('stop', { offset: 1, 'stop-color': '#2f6bff' }))),
-      lane(FAST, 'lane-track'), lane(STD, 'lane-track'),
-      lane(FAST, 'lane-glow lane-glow-fast', { stroke: grad }),
-      fastFlow, comet, stdFlow,
-      fastLabel, fastRate, stdLabel, stdRate,
-      svg('circle', { cx: 26, cy: 42, r: 15, class: 'node' }),
-      svg('path', { d: 'M26 48V36.5M21.5 41 26 36.5 30.5 41', class: 'node-glyph' }),
-      svg('circle', { cx: 334, cy: 42, r: 15, class: 'dest-ring' }),
-      svg('circle', { cx: 334, cy: 42, r: 15, class: 'node' }),
-      svg('path', { d: 'M327.6 47h12.2a4 4 0 0 0 .4-7.98 5.6 5.6 0 0 0-10.8-1.2A4.6 4.6 0 0 0 327.6 47z', class: 'node-glyph' }),
-      svg('g', { class: 'badge-fast' }, svg('circle', { cx: 180, cy: 18, r: 10, fill: grad }),
-        svg('path', { d: 'M181.6 11.2 175.4 19.2h4.3l-1 6.1 6.2-8.1h-4.4z', class: 'bolt', fill: '#ffb21a' })),
-      ...sparks,
-      svg('g', { class: 'badge-std' }, svg('circle', { cx: 180, cy: 66, r: 8 }),
-        svg('path', { d: 'M176 66h8M180 62c1.6 1.2 1.6 6.8 0 8M180 62c-1.6 1.2-1.6 6.8 0 8', fill: 'none', stroke: '#fff', 'stroke-width': 1.2, 'stroke-linecap': 'round' }),
-        svg('circle', { cx: 180, cy: 66, r: 4, fill: 'none', stroke: '#fff', 'stroke-width': 1.2 })));
-    const box = h('div', { class: 'flow fast-off std-idle' }, el);
-    const sp = { fast: 0, std: 0, tf: 0, ts: 0, of: 0, os: 0, oc: 0 };
-    const f = {
-      el: box,
-      step(dt) {
-        const k = Math.min(1, dt * 2.5);
-        sp.fast += (sp.tf - sp.fast) * k;
-        sp.std += (sp.ts - sp.std) * k;
-        sp.of = (sp.of - sp.fast * dt) % 22;
-        sp.os = (sp.os - sp.std * dt) % 11.1;
-        if (sp.fast > 1) sp.oc = (sp.oc - sp.fast * 2.4 * dt) % 518;
-        fastFlow.setAttribute('stroke-dashoffset', sp.of.toFixed(2));
-        stdFlow.setAttribute('stroke-dashoffset', sp.os.toFixed(2));
-        comet.setAttribute('stroke-dashoffset', sp.oc.toFixed(2));
-      },
-      update({ fastOn, fastLabelText, fastBps, fastText, stdBps, stdText }) {
-        sp.tf = fastOn ? Math.max(laneSpeed(fastBps), 24) : 0;
-        sp.ts = laneSpeed(stdBps) || 12;
-        box.classList.toggle('fast-on', !!fastOn && fastBps > 0);
-        box.classList.toggle('fast-off', !fastOn);
-        box.classList.toggle('std-idle', !(stdBps > 0));
-        fastLabel.textContent = fastLabelText;
-        fastRate.textContent = fastText || '';
-        stdRate.textContent = stdText || '';
-      },
-      pulse() { box.classList.remove('pulse'); void box.getBoundingClientRect(); box.classList.add('pulse'); },
-      start() { flows.add(f); kickFlows(); },
-      stop() { flows.delete(f); },
-    };
-    return f;
+  // Keep queued files lightweight. Only live cards need channel details.
+  function showChannels(owner, fast, standard, fastOn, configured) {
+    if (!owner.lanes) {
+      const lane = (cls, glyph, name) => {
+        const value = h('small');
+        const el = h('div', { class: `lane ${cls}` }, h('b', null, icon(glyph), name), value);
+        owner.flow.append(el);
+        return (bps, label) => {
+          el.classList.toggle('idle', !bps);
+          value.textContent = bps ? `约 ${formatRate(bps)}` : label;
+        };
+      };
+      owner.lanes = [lane('fast', 'bolt', '高速通道'), lane('std', 'globe', '标准通道')];
+    }
+    owner.lanes[0](fast, !configured ? '未启用' : relay.off ? '已关闭' : fastOn ? '待命' : '暂不可用');
+    owner.lanes[1](standard, '待命');
   }
 
   const headRing = makeRing({ size: 40, stroke: 4, bolt: true });
@@ -1854,7 +1881,6 @@
     panelOpen = true;
     $('uploadPanel').hidden = false;
     $('xferPill').hidden = true;
-    kickFlows();
     updateSummary();
   }
   function closePanel() {
@@ -1877,46 +1903,37 @@
     task.status = h('div', { class: 'up-status', text: '等待中' });
     task.actions = h('div', { class: 'up-actions' });
     task.bar = h('div', { class: 'up-bar-fill' });
-    task.flow = makeFlow();
+    task.flow = h('div', { class: 'flow' });
     task.legend = h('div', { class: 'up-legend' });
     task.el = h('div', { class: 'up-item waiting' },
       h('div', { class: 'up-top' },
         h('img', { src: iconFor({ type: 1, name: file.name }), alt: '' }),
         h('div', { class: 'up-info' }, h('div', { class: 'up-name', text: file.name, title: file.name }), task.sub),
         task.pct, task.actions),
-      task.flow.el, task.legend,
+      task.flow, task.legend,
       h('div', { class: 'up-bar' }, task.bar),
       task.status);
-  }
-
-  // 文件夹里的单个文件不单独显示卡片：界面元素不挂到页面上，进度汇总到文件夹卡片。
-  function buildMemberUi(task) {
-    const div = () => h('div');
-    Object.assign(task, { pct: div(), sub: div(), status: div(), actions: div(), bar: div(), legend: div(), el: div() });
-    task.flow = {
-      el: div(), state: null,
-      start() {}, stop() {},
-      update(o) { this.state = o; },
-      pulse() { task.group.flow.pulse(); },
-    };
   }
 
   // ---- 暂停 / 继续：正在传的立即中止（已完成的分片保留，继续时从断点接着传），排队的移出队列。
   function pauseTask(task) {
     if (task.done || task.cancelled || task.paused) return false;
     task.paused = true;
-    uploads.queue = uploads.queue.filter((t) => t !== task);
-    for (const x of task.xhrs) x.abort();
+    if (!task.group) uploads.queue = uploads.queue.filter((t) => t !== task);
+    task.run?.abort();
     task.live = null;
     return true;
   }
   function resumeTask(task, front = false) {
     if (!task.paused) return false;
-    Object.assign(task, { paused: false, failed: false, xhrs: new Set() });
+    Object.assign(task, { paused: false, failed: false });
     if (front) uploads.queue.unshift(task); else uploads.queue.push(task);
     return true;
   }
   const setBtnIcon = (btn, name, label) => { btn.replaceChildren(icon(name)); btn.title = label; btn.setAttribute('aria-label', label); };
+  function confirmedBytes(rec) {
+    return rec.done.reduce((n, i) => n + Math.min(rec.partSize, rec.size - (i - 1) * rec.partSize), 0);
+  }
   function pausedText(task) {
     const rec = task.fp ? resumeStore.get(task.fp) : null;
     return `已暂停${rec && rec.done.length ? `，已完成 ${rec.done.length}/${rec.totalPart} 片` : ''}，继续后从断点接着传`;
@@ -1941,15 +1958,15 @@
     if (!files.length) return;
     const dir = opts.dir ? { ...opts.dir } : { ...uploadDir() };
     for (const file of files) {
-      const task = { file, dir, fp: opts.fp || null, xhrs: new Set(), cancelled: false, failed: false, done: false, live: null };
+      const task = { file, dir, fp: opts.fp || null, cancelled: false, failed: false, done: false, live: null };
       buildTaskUi(task);
       const cancel = iconBtn('x', '取消', () => {
         task.cancelled = true;
         task.paused = false;
         uploads.queue = uploads.queue.filter((t) => t !== task);
-        for (const x of task.xhrs) x.abort();
+        task.run?.abort();
         // 主动取消 = 放弃已上传的进度；但同一文件正在别的标签页传时，那条记录归那边用，不能删
-        if (task.fp && !heldElsewhere().has(task.fp)) resumeStore.del(task.fp);
+        if (task.fp && (task.ownsRecord || !uploads.running.has(task.fp)) && !heldElsewhere().has(task.fp)) resumeStore.del(task.fp);
         if (!task.done) { setTask(task, '已取消', 'error'); task.el.classList.add('cancelled'); task.pct.textContent = ''; }
         task.actions.replaceChildren(dismissBtn(task.el));
         updateSummary();
@@ -2058,7 +2075,7 @@
     g.status = h('div', { class: 'up-status', text: '正在创建文件夹…' });
     g.actions = h('div', { class: 'up-actions' });
     g.bar = h('div', { class: 'up-bar-fill' });
-    g.flow = makeFlow();
+    g.flow = h('div', { class: 'flow' });
     g.legend = h('div', { class: 'up-legend' });
     g.failBox = h('div', { class: 'up-fails', hidden: true });
     g.orderBox = h('div', { class: 'order-seg', role: 'group', 'aria-label': '上传顺序' });
@@ -2068,7 +2085,7 @@
         h('div', { class: 'up-info' }, h('div', { class: 'up-name', text: name, title: name }), g.sub),
         g.pct, g.actions),
       files.length > 1 ? h('div', { class: 'order-row' }, h('span', { class: 'muted', text: '上传顺序' }), g.orderBox) : null,
-      g.flow.el, g.legend,
+      g.flow, g.legend,
       h('div', { class: 'up-bar' }, g.bar),
       g.status, g.failBox);
     renderOrder(g);
@@ -2111,8 +2128,7 @@
     }
     if (!g.files.length) return finishGroup(g);
     g.files.forEach((f, idx) => {
-      const task = { file: f.file, dir: g.dirs.get(f.dirPath), group: g, idx, fp: null, xhrs: new Set(), cancelled: false, failed: false, done: false, live: null, paused: g.paused };
-      buildMemberUi(task);
+      const task = { file: f.file, dir: g.dirs.get(f.dirPath), group: g, idx, fp: null, cancelled: false, failed: false, done: false, live: null, paused: g.paused };
       g.tasks.push(task);
     });
     if (!g.paused) uploads.queue.push(...sortMembers(g, g.tasks));
@@ -2128,11 +2144,16 @@
     let fastOn = false;
     let relayKnown = false;
     const now = [];
-    for (const t of g.tasks) {
-      if (t.done || t.cancelled || !uploads.activeTasks.has(t)) continue;
-      if (t.live) { bytes += t.live.bytes; rate += t.live.rate; }
-      const st = t.flow.state;
-      if (st) { fast += st.fastBps || 0; std += st.stdBps || 0; fastOn = fastOn || st.fastOn; relayKnown = relayKnown || !/未启用/.test(st.fastLabelText || ''); }
+    for (const t of uploads.activeTasks) {
+      if (t.group !== g || t.done || t.cancelled) continue;
+      if (t.live) {
+        bytes += t.live.bytes;
+        rate += t.live.rate;
+        fast += t.live.fast;
+        std += t.live.std;
+        fastOn ||= t.live.fastOn;
+        relayKnown ||= t.live.configured;
+      }
       now.push(t.file.name);
     }
     return { bytes, rate, fast, std, fastOn, relayKnown, now };
@@ -2141,11 +2162,11 @@
   function renderGroup(g) {
     if (g.finished) return;
     if (g.paused) {
+      const records = resumeStore.all();
       const doneBytes = g.doneBytes + g.tasks.filter((t) => !t.done && t.fp).reduce((a, t) => {
-        const rec = resumeStore.get(t.fp);
-        return a + (rec ? Math.min(t.file.size, rec.done.length * rec.partSize) : 0);
+        const rec = records[t.fp];
+        return a + (rec ? confirmedBytes(rec) : 0);
       }, 0);
-      g.flow.stop();
       g.sub.textContent = `${g.doneFiles}/${g.files.length} 个文件 · ${formatSize(doneBytes)} / ${formatSize(g.totalBytes)}`;
       g.pct.textContent = '';
       g.legend.replaceChildren();
@@ -2159,24 +2180,16 @@
     }
     const n = groupNumbers(g);
     const pct = g.totalBytes ? Math.min(99, (n.bytes / g.totalBytes) * 100) : 0;
-    const secs = (Date.now() - g.started) / 1000;
     g.bar.style.width = `${pct.toFixed(1)}%`;
     g.pct.textContent = `${pct.toFixed(0)}%`;
     g.sub.textContent = `${g.doneFiles}/${g.files.length} 个文件 · ${formatSize(n.bytes)} / ${formatSize(g.totalBytes)}${n.rate > 0 ? ` · ${formatRate(n.rate)} · 剩余 ${formatDuration((g.totalBytes - n.bytes) / n.rate)}` : ''}`;
-    if (n.now.length) {
-      g.flow.start();
-      g.flow.update({
-        fastOn: n.fastOn,
-        fastLabelText: !relay.configured ? '高速通道 · 未启用' : n.fastOn ? '高速通道' : '高速通道 · 暂停',
-        fastBps: n.fast, fastText: n.fastOn && secs >= 1 ? formatRate(n.fast) : '',
-        stdBps: n.std, stdText: secs >= 1 ? formatRate(n.std) : '',
-      });
-    } else g.flow.stop();
+    showChannels(g, n.fast, n.std, n.fastOn, n.relayKnown);
     g.legend.replaceChildren(n.now.length
       ? h('span', { class: 'muted up-now', text: `正在传 ${n.now.length} 个：${n.now.slice(0, 3).join('、')}${n.now.length > 3 ? ' 等' : ''}` })
       : h('span', { class: 'muted', text: g.failed.size ? '' : '排队中…' }));
-    g.status.textContent = '';
+    g.status.textContent = navigator.onLine ? '' : '网络已断开，联网后自动继续';
     renderFails(g);
+    updateSummary();
   }
 
   function renderFails(g) {
@@ -2194,13 +2207,12 @@
     const g = task.group;
     if (g.finished) return;
     if (task.done) { g.doneFiles++; g.doneBytes += task.file.size; g.failed.delete(task); }
-    const pending = g.tasks.some((t) => !t.done && !t.cancelled && !g.failed.has(t));
+    const pending = g.doneFiles + g.failed.size < g.tasks.length;
     if (!pending) finishGroup(g); else renderGroup(g);
   }
 
   function finishGroup(g, error) {
     clearInterval(g.ticker);
-    g.flow.stop();
     g.finished = true;
     const took = (Date.now() - g.started) / 1000;
     const skipped = [g.skipped.empty ? `跳过 ${g.skipped.empty} 个空文件` : '', g.skipped.junk ? `忽略 ${g.skipped.junk} 个系统文件` : ''].filter(Boolean).join('，');
@@ -2225,6 +2237,7 @@
       g.failBox.hidden = true;
     }
     g.actions.replaceChildren(dismissBtn(g.el));
+    if (state.user) refreshAfterUploads();
     if (view === 'files' && currentDir() && [g.target.id, ...[...g.dirs.values()].map((d) => d.id)].includes(currentDir().id)) load(state.page);
     updateSummary();
   }
@@ -2232,6 +2245,7 @@
   function retryGroup(g) {
     const again = [...g.failed];
     g.failed.clear();
+    uploads.groups.add(g);
     g.finished = false;
     g.started = Date.now();
     g.doneBytes = g.tasks.filter((t) => t.done).reduce((a, t) => a + t.file.size, 0);
@@ -2243,7 +2257,7 @@
     clearInterval(g.ticker);
     g.ticker = setInterval(() => renderGroup(g), 1000);
     for (const t of again) {
-      Object.assign(t, { cancelled: false, failed: false, done: false, xhrs: new Set(), err: '' });
+      Object.assign(t, { cancelled: false, failed: false, done: false, err: '' });
       uploads.queue.push(t);
     }
     renderGroup(g);
@@ -2284,6 +2298,7 @@
   function pauseGroup(g) {
     if (g.finished || g.paused) return;
     g.paused = true;
+    uploads.queue = uploads.queue.filter(t => t.group !== g);
     for (const t of g.tasks) if (!t.done && !g.failed.has(t)) pauseTask(t);
     g.el.className = 'up-item group paused';
     setBtnIcon(g.pauseBtn, 'play', '继续');
@@ -2307,8 +2322,8 @@
     for (const t of g.tasks) {
       if (t.done) continue;
       t.cancelled = true;
-      for (const x of t.xhrs) x.abort();
-      if (t.fp) resumeStore.del(t.fp);
+      t.run?.abort();
+      if (t.fp && (t.ownsRecord || !uploads.running.has(t.fp)) && !heldElsewhere().has(t.fp)) resumeStore.del(t.fp);
     }
     uploads.queue = uploads.queue.filter((t) => t.group !== g);
     finishGroup(g);
@@ -2325,7 +2340,7 @@
     if (task.group) { // 文件夹里的文件：记到文件夹卡片的失败列表，可一键重试
       task.err = (err && err.message) || '上传失败';
       task.live = null;
-      if (task.fp && !(err && err.elsewhere)) resumeStore.del(task.fp); // 别的标签页还在用这条记录，不能删
+      // 保留已经收到回执的分片，文件夹重试时也能续传。
       task.group.failed.add(task);
       groupTaskSettled(task);
       return;
@@ -2335,12 +2350,16 @@
     const progress = rec ? `，已完成 ${rec.done.length}/${rec.totalPart} 片` : '';
     setTask(task, `已中断：${(err && err.message) || '上传失败'}${progress}`, 'error');
     task.live = null;
-    if (!rec) { task.actions.replaceChildren(dismissBtn(task.el)); return; }
+    if (!task.file.size || err?.elsewhere || (!rec && !task.dir.cap)) {
+      uploads.singles.delete(task);
+      task.actions.replaceChildren(dismissBtn(task.el));
+      return;
+    }
     const resume = h('button', { class: 'small primary' }, icon('refresh'), '继续');
     resume.onclick = () => {
-      Object.assign(task, { cancelled: false, failed: false, done: false, xhrs: new Set() });
+      Object.assign(task, { cancelled: false, failed: false, done: false });
       setTask(task, '等待中', 'waiting');
-      resume.remove();
+      resume.replaceWith(task.pauseBtn);
       uploads.queue.push(task);
       pumpUploads();
     };
@@ -2414,7 +2433,7 @@
     if (!pending.length) return updateSummary();
     for (const [fp, rec] of pending) {
       const bar = h('div', { class: 'up-bar-fill' });
-      const pct = Math.round((rec.done.length / rec.totalPart) * 100);
+      const pct = Math.min(99, Math.round(confirmedBytes(rec) * 100 / rec.size));
       bar.style.width = `${pct}%`;
       const info = h('div', { class: 'up-top' },
         h('img', { src: iconFor({ type: 1, name: rec.name }), alt: '' }),
@@ -2452,24 +2471,18 @@
   }
 
   function setTask(task, text, phase) {
+    if (task.group) return;
     task.status.textContent = text;
-    if (task.group) {
-      if (phase === 'done') { task.done = true; groupTaskSettled(task); }
-      return;
-    }
-    if (phase) {
-      task.el.className = `up-item ${phase}`;
-      if (phase === 'uploading') task.flow.start(); else task.flow.stop();
-    }
+    if (phase) task.el.className = `up-item ${phase}`;
   }
 
   // 汇总所有任务：标题、实时总速度、剩余时间、环形总进度、角标和收起后的胶囊。
   function updateSummary() {
     const items = $('uploadList').children.length;
-    const tasks = [...uploads.activeTasks, ...uploads.queue.filter((t) => !t.cancelled)];
+    const tasks = [...new Set([...uploads.activeTasks, ...uploads.queue])].filter(t => !t.cancelled && !t.done && !t.paused && !t.failed);
     const n = tasks.length;
-    let bytes = 0;
-    let size = 0;
+    let bytes = uploads.batchDone || 0;
+    let size = bytes;
     let rate = 0;
     for (const t of tasks) {
       size += t.file.size;
@@ -2479,10 +2492,14 @@
     const errors = $('uploadList').querySelectorAll('.up-item.error:not(.cancelled), .up-item.pending:not(.elsewhere)').length;
     const elsewhere = $('uploadList').querySelectorAll('.up-item.pending.elsewhere').length;
     const paused = pausedFiles();
+    if (!n && !paused) uploads.batchDone = 0;
     const finished = $('uploadList').querySelectorAll('.up-item.done').length;
     let title = '传输列表';
     let sub = items ? `共 ${items} 项` : '暂无上传任务';
-    if (n) {
+    if (n && !navigator.onLine) {
+      title = '网络已断开';
+      sub = `${n} 个文件将在联网后继续上传`;
+    } else if (n) {
       title = `正在上传 ${n} 个文件`;
       sub = (rate > 0 ? `${formatRate(rate)} · 剩余 ${formatDuration((size - bytes) / rate)}` : '准备中…') + (paused ? ` · ${paused} 个已暂停` : '');
     } else if (paused) {
@@ -2503,14 +2520,16 @@
     $('pillText').textContent = `${Math.min(99, Math.floor(pct * 100))}%${rate > 0 ? ` · ${formatRate(rate)}` : ''}`;
     $('xferPill').hidden = panelOpen || !n || !state.user;
     for (const b of [$('transferBadge'), tabBadge]) { b.hidden = !n; b.textContent = String(n); }
-    $('qTransferSub').textContent = n ? `${n} 项上传中${rate > 0 ? ` · ${formatRate(rate)}` : ''}` : items ? `${items} 项记录` : '暂无上传任务';
+    $('qTransferSub').textContent = n && rate > 0 ? formatRate(rate) : '传输列表';
+    for (const id of ['transferBtn', 'qTransfer', 'tabTransfer']) $(id).setAttribute('aria-expanded', String(panelOpen));
     $('uploadClear').hidden = !$('uploadList').querySelector('.up-item.done, .up-item.cancelled');
     // 全部成功后 6 秒自动收起（有失败或未完成的保持展开）
     clearTimeout(uploads.closeTimer);
     const pa = $('uploadPauseAll');
     pa.hidden = !n && !paused;
-    if (n) setBtnIcon(pa, 'pause', '全部暂停'); else if (paused) setBtnIcon(pa, 'play', '全部继续');
-    if (!n && finished && !errors && !paused && panelOpen) uploads.closeTimer = setTimeout(() => { if (!uploads.active && !uploads.queue.length) closePanel(); }, 6000);
+    if (n && pa.title !== '全部暂停') setBtnIcon(pa, 'pause', '全部暂停');
+    else if (!n && paused && pa.title !== '全部继续') setBtnIcon(pa, 'play', '全部继续');
+    if (!n && finished && !errors && !paused && !uploads.groups.size && panelOpen) uploads.closeTimer = setTimeout(() => { if (!uploads.active && !uploads.queue.length) closePanel(); }, 6000);
   }
 
   // 已暂停的文件数（单个文件 + 文件夹里的）
@@ -2528,9 +2547,9 @@
   }
   // 全部暂停 / 全部继续：有在传或排队的就全部暂停，否则全部继续
   function togglePauseAll() {
-    const busy = uploads.activeTasks.size > 0 || uploads.queue.some((t) => !t.cancelled && !t.paused);
+    const busy = [...uploads.activeTasks, ...uploads.queue].some(t => !t.cancelled && !t.paused && !t.failed);
     for (const g of uploads.groups) if (!g.finished) (busy ? pauseGroup : resumeGroup)(g);
-    for (const t of uploads.singles) if (!t.done && !t.cancelled && !!t.paused === !busy) toggleSingle(t);
+    for (const t of uploads.singles) if (!t.done && !t.failed && !t.cancelled && !!t.paused === !busy) toggleSingle(t);
     updateSummary();
   }
 
@@ -2539,104 +2558,71 @@
     // 小文件主要耗在每个文件的固定开销上（建会话、合并），多开几个并行；中转分片总数另有上限
     const limitFor = (t) => (!t ? uploads.max : t.file.size <= 1024 * 1024 ? 8 : t.file.size <= 8 * 1024 * 1024 ? 6 : uploads.max);
     while (uploads.queue.length && uploads.active < limitFor(uploads.queue[0])) {
-      const task = uploads.queue.shift();
+      // A quick pause/resume can requeue a file before its old request unwinds.
+      const next = uploads.queue.findIndex(t => !uploads.activeTasks.has(t));
+      if (next < 0) break;
+      const [task] = uploads.queue.splice(next, 1);
       if (task.cancelled || task.paused) continue;
       uploads.active++;
       uploads.activeTasks.add(task);
-      runUpload(task)
-        .catch((e) => { if (!task.cancelled && !task.paused) interruptTask(task, e); })
+      const run = task.run = new AbortController();
+      runUpload(task, run.signal)
+        .catch((e) => {
+          if (run.signal.aborted) return;
+          if (e.status === 401) return showLogin(e.message);
+          task.failed = true;
+          interruptTask(task, e);
+        })
         .finally(() => {
           uploads.active--;
           uploads.activeTasks.delete(task);
           task.live = null;
-          task.flow.stop();
-          if (task.fp) uploads.running.delete(task.fp);
+          if (task.ownsRecord) uploads.running.delete(task.fp);
+          task.ownsRecord = false;
           pumpUploads();
           publishLive();
         });
     }
   }
 
-  function sendPart(task, session, index, blob, onProgress, relayUrl) {
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      task.xhrs.add(xhr);
-      xhr.onloadend = () => task.xhrs.delete(xhr);
-      if (relayUrl) {
-        // 中转只认签名的上传会话，不带 Cookie。
-        xhr.open('POST', `${relayUrl}/part?part=${index}`);
-      } else {
-        xhr.open('POST', `/api/upload/part?part=${index}`);
-        xhr.setRequestHeader('X-Wopan-Request', '1');
-      }
-      xhr.setRequestHeader('X-Upload-Session', session);
-      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-      xhr.upload.onprogress = (e) => onProgress(e.loaded);
-      xhr.onload = () => {
-        let data = null;
-        try { data = JSON.parse(xhr.responseText); } catch (_) { /* ignore */ }
-        if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-        else {
-          const err = new ApiError(xhr.status, (data && data.error) || `分片 ${index} 上传失败（${xhr.status}）`, data && data.code);
-          if (xhr.status === 401 && !relayUrl) showLogin(err.message);
-          reject(err);
-        }
-      };
-      xhr.onerror = () => reject(new ApiError(0, '网络错误', 'network'));
-      xhr.onabort = () => reject(new ApiError(0, '已取消', 'aborted'));
-      xhr.send(blob);
-    });
-  }
-
-  async function runUpload(task) {
+  async function runUpload(task, signal) {
     const { file, dir } = task;
     // 联通云盘拒收空文件；直接失败，不发请求也不重试。
     if (file.size === 0) throw new Error('不支持上传 0 字节文件');
     setTask(task, '准备中');
     task.fp = task.fp || await fileFingerprint(file, dir.id);
-    if (task.paused || task.cancelled) return;
-    if (heldElsewhere().has(task.fp)) { // 两个标签页同时续传同一个会话会互相覆盖进度
-      const err = new Error('这个文件正在另一个标签页上传，请在那边查看进度');
+    signal.throwIfAborted();
+    if ((!task.ownsRecord && uploads.running.has(task.fp)) || heldElsewhere().has(task.fp)) { // 两个标签页同时续传同一个会话会互相覆盖进度
+      const err = new Error('这个文件已经在上传，请查看原任务');
       err.elsewhere = true;
       throw err;
     }
     uploads.running.add(task.fp);
+    task.ownsRecord = true;
     publishLive();
     // 直接重新拖入同一文件也算续传：移除对应的「未完成」条目
     document.querySelectorAll('.up-item.pending').forEach((el) => { if (el.dataset.fp === task.fp) el.remove(); });
     let rec = resumeStore.get(task.fp);
+    const resuming = !!rec;
     if (!rec) {
-      const created = await api('POST', '/api/upload/init', { dir: refOf(dir), fileName: file.name, fileSize: file.size, contentType: file.type || 'application/octet-stream' });
+      const created = await initUpload(refOf(dir), file, signal, () => setTask(task, '网络已断开，联网后自动继续'));
+      signal.throwIfAborted();
       rec = { uid: state.user.id, session: created.session, partSize: created.partSize, totalPart: created.totalPart, relay: created.relay || null, done: [], name: file.name, size: file.size, dirId: dir.id, dirName: dir.name, created: Date.now(), ...(task.group ? { group: task.group.name } : {}) };
       resumeStore.put(task.fp, rec);
     }
-    if (task.paused || task.cancelled) return; // 暂停：会话已建好，继续时直接用
+    signal.throwIfAborted();
     const init = rec;
     const total = init.totalPart;
     const doneSet = new Set(rec.done);
-    const markDone = (i) => {
-      doneSet.add(i);
-      const cur = resumeStore.get(task.fp);
-      if (cur) { cur.done = Array.from(doneSet); resumeStore.put(task.fp, cur); }
-    };
-    // 每个分片最多两份同时在传（掉队时由空闲通道再传一份），以先完成的为准，另一份立即取消。
-    // copies[i] = [{ ch: 'relay' | 'worker', sentAt, loaded, size, xhr }]
-    const MAX_COPIES = 2;
-    const copies = Array.from({ length: total + 1 }, () => []);
+    const copies = new Set();
     const relayUrl = init.relay || null;
-    relay.configured = !!relayUrl;
     const started = Date.now();
     const partBytes = (i) => Math.min(i * init.partSize, file.size) - (i - 1) * init.partSize;
     let doneParts = doneSet.size;
-    let doneBytes = 0;
-    for (const i of doneSet) doneBytes += partBytes(i);
-    const resumedBytes = doneBytes; // 续传前已完成的量不计入本次速度
+    const resumedBytes = confirmedBytes(rec); // 续传前已完成的量不计入本次速度
     const chan = { relay: { parts: 0, bytes: 0 }, worker: { parts: 0, bytes: 0 } };
     let note = doneSet.size ? `续传：已完成 ${doneSet.size}/${total} 片` : '';
     if (note) setTimeout(() => { if (note.startsWith('续传')) note = ''; }, 2500);
-    const rateOf = (ch) => (ch === 'relay' ? relay.rate : uploads.connRate);
-    const expectedSecs = (ch, size) => Math.max(ch === 'relay' ? 1 : 3, size / rateOf(ch));
-    const inFlight = () => copies.some((c) => c.length);
     // 浏览器的上传进度只代表数据到了 Cloudflare 边缘，真正转给云盘要慢得多，且分片要整片完成才有回执。
     // 进行中的分片按「已用时间 / 预计耗时」估算：预计耗时内线性走到 80%，超时后缓慢逼近 99%，
     // 线路比预期慢时也不会卡住；不超过浏览器已发出的量。单连接速度按完成的分片校准并保存在本机。
@@ -2644,20 +2630,20 @@
       if (t <= expected * 0.8) return t / expected;
       return 0.8 + 0.19 * (1 - Math.exp(-(t - expected * 0.8) / (expected * 0.6)));
     };
-    const copyEstimate = (c, now) => Math.min(c.loaded, c.size * partFraction((now - c.sentAt) / 1000, expectedSecs(c.ch, c.size)));
+    const copyEstimate = (c, now) => Math.min(c.loaded, c.size * partFraction((now - c.sentAt) / 1000, partSeconds(c.ch, c.size, rates())));
     // 各通道已完成 + 进行中的估算字节；同一片多份在传时只算估算最多的那一份，总数不重复计算。
     const estimate = () => {
       const now = Date.now();
       const by = { relay: chan.relay.bytes, worker: chan.worker.bytes };
-      for (let i = 1; i <= total; i++) {
-        let best = null;
-        let bestBytes = -1;
-        for (const c of copies[i]) { const b = copyEstimate(c, now); if (b > bestBytes) { best = c; bestBytes = b; } }
-        if (best) by[best.ch] += bestBytes;
+      const best = new Map();
+      for (const c of copies) {
+        const bytes = copyEstimate(c, now);
+        if (!best.has(c.index) || bytes > best.get(c.index).bytes) best.set(c.index, { ch: c.ch, bytes });
       }
+      for (const c of best.values()) by[c.ch] += c.bytes;
       return { relay: by.relay, worker: by.worker, total: resumedBytes + by.relay + by.worker };
     };
-    // 实时速度：最近约 4 秒内的增量（刚开始时用平均速度），用于显示速度、剩余时间和通道动画。
+    // 实时速度使用最近约 4 秒的增量，刚开始时用平均速度。
     const hist = [];
     const showProgress = () => {
       if (task.cancelled || task.failed || task.done || task.paused) return;
@@ -2672,36 +2658,28 @@
       const rRate = span >= 1 ? Math.max(0, (est.relay - h0.r) / span) : est.relay / Math.max(1, secs);
       const wRate = span >= 1 ? Math.max(0, (est.worker - h0.w) / span) : est.worker / Math.max(1, secs);
       const rate = rRate + wRate;
-      task.live = { bytes: est.total, size: file.size, rate };
+      const fastOn = relayUp(relayUrl);
+      task.live = { bytes: est.total, rate, fast: rRate, std: wRate, fastOn, configured: !!relayUrl };
+      if (task.group) return;
       task.bar.style.width = `${pct.toFixed(1)}%`;
       task.pct.textContent = `${pct.toFixed(0)}%`;
       task.sub.textContent = `${formatSize(est.total)} / ${formatSize(file.size)}${secs >= 2 && rate > 0 ? ` · ${formatRate(rate)} · 剩余 ${formatDuration((file.size - est.total) / rate)}` : ''}`;
-      const fastOn = !!relayUrl && relayUp(relayUrl);
-      task.flow.update({
-        fastOn,
-        fastLabelText: !relayUrl ? '高速通道 · 未启用' : fastOn ? '高速通道' : '高速通道 · 暂停',
-        fastBps: rRate,
-        fastText: fastOn && secs >= 1 ? `${formatRate(rRate)} · ${chan.relay.parts} 片` : '',
-        stdBps: wRate,
-        stdText: secs >= 1 ? `${formatRate(wRate)} · ${chan.worker.parts} 片` : '',
-      });
-      const legend = [h('span', { class: 'muted', text: `已完成 ${doneParts}/${total} 片` })];
-      if (relayUrl && !fastOn) legend.unshift(h('span', { class: 'lg-off' }, icon('bolt'), `${relay.reason || '高速通道暂停'}，改走标准通道继续上传，速度会慢一些${chan.relay.parts ? `（此前高速 ${chan.relay.parts} 片）` : ''}`));
+      showChannels(task, rRate, wRate, fastOn, !!relayUrl);
+      const legend = [h('span', { class: 'muted', text: `云盘已确认 ${doneParts}/${total} 片` })];
+      if (relayUrl && !fastOn && !relay.off) legend.unshift(h('span', { class: 'lg-off' }, icon('bolt'), `${relay.reason || '高速通道暂停'}，已切换至标准通道`));
       task.legend.replaceChildren(...legend);
-      task.status.textContent = note;
+      task.status.textContent = !navigator.onLine ? '网络已断开，联网后自动继续' : note;
       updateSummary();
     };
     setTask(task, '', 'uploading');
     showProgress();
-    const ticker = setInterval(showProgress, 1000);
-    const stopped = () => task.cancelled || task.failed || task.paused;
+    const ticker = setInterval(showProgress, 650);
     const calibrate = (c) => {
       // 只用接近整片大小的分片校准（末尾小分片耗时主要是固定开销）。
       if (c.size < init.partSize / 2) return;
       const secs = Math.max(c.ch === 'relay' ? 0.5 : 1, (Date.now() - c.sentAt) / 1000);
       if (c.ch === 'relay') {
         relay.rate = relay.rate * 0.5 + (c.size / secs) * 0.5;
-        relay.samples++;
         try { localStorage.setItem('wopan.relayRate', String(Math.round(relay.rate))); } catch (_) { /* ignore */ }
         // 不再因为「中转单连接比 Worker 慢」就暂停中转：那常常只是本机上行带宽被分摊。
         // 中转真的变慢（如服务商限速）时 relay.rate 随之下降，Worker 会按排队时间自动多分担。
@@ -2711,258 +2689,89 @@
         try { localStorage.setItem('wopan.connRate', String(Math.round(uploads.connRate))); } catch (_) { /* ignore */ }
       }
     };
-    // 某一份先完成：记入进度，并取消同一片的其它份。
-    const finishPart = (i, mine) => {
-      calibrate(mine);
-      const others = copies[i].filter((c) => c !== mine);
-      copies[i] = [];
-      for (const o of others) if (o.xhr) o.xhr.abort();
-      markDone(i);
-      doneBytes += mine.size;
-      doneParts++;
-      chan[mine.ch].parts++;
-      chan[mine.ch].bytes += mine.size;
-      task.flow.pulse();
-      showProgress();
-    };
-    const blobOf = (i) => file.slice((i - 1) * init.partSize, Math.min(i * init.partSize, file.size));
-    // 续传时跳过已完成的分片；云盘在收齐全部分片后合并，与顺序无关。中转从队首取，Worker 从队尾取。
-    const queue = Array.from({ length: total }, (_, k) => k + 1).filter((i) => !doneSet.has(i));
-    const startCopy = (i, ch) => {
-      const blob = blobOf(i);
-      const copy = { ch, sentAt: Date.now(), loaded: 0, size: blob.size, xhr: null };
-      copies[i].push(copy);
-      const sending = sendPart(task, init.session, i, blob, (n) => { copy.loaded = n; }, ch === 'relay' ? relayUrl : null);
-      copy.xhr = [...task.xhrs].pop();
-      liveCopies.add(copy);
-      sending.then(() => liveCopies.delete(copy), () => liveCopies.delete(copy));
-      return { copy, sending };
-    };
-    const dropCopy = (i, copy) => { copies[i] = copies[i].filter((c) => c !== copy); };
-    // 失败的一份：同一片还有别的份在传就交给它，否则放回队列（不重复入队）。
-    const requeue = (i) => { if (!copies[i].length && !doneSet.has(i) && !queue.includes(i)) queue.unshift(i); };
-
-    // 挑一片掉队的分片给 ch 通道再传一份：只有一份在传，且已明显超时，或预计 ch 通道能更早传完。
-    const pickHedge = (ch) => {
-      const now = Date.now();
-      let best = 0;
-      let bestScore = 0;
-      for (let i = 1; i <= total; i++) {
-        if (doneSet.has(i) || copies[i].length !== 1) continue;
-        const c = copies[i][0];
-        const el = (now - c.sentAt) / 1000;
-        const exp = expectedSecs(c.ch, c.size);
-        const mine = expectedSecs(ch, c.size);
-        const straggling = el > exp * 1.5 + 3;          // 明显超时（如中转到联通的某个连接特别慢）
-        const faster = exp - el > mine + 2;              // 剩余时间比新开一份还长（如中转兜底 Worker）
-        if (!straggling && !faster) continue;
-        // Worker 慢，只兜底明显超时、且超出时间已比 Worker 一片还长的分片。
-        if (ch === 'worker' && !(straggling && el - exp > mine)) continue;
-        const score = straggling ? el - exp + 1000 : exp - el;
-        if (score > bestScore) { best = i; bestScore = score; }
-      }
-      return best;
-    };
-
-    // 走 Worker：断网等待、指数退避重试；同一片已由别的份完成或还有别的份在传时安静退出。
-    const workerPart = async (i, hedge, held = false) => {
-      if (!held) await acquirePartSlot();
-      try {
-        for (let attempt = 0; ; attempt++) {
-          if (doneSet.has(i)) return;
-          if (stopped()) throw new ApiError(0, '已取消', 'aborted');
-          if (!navigator.onLine) {
-            // 断网：不消耗重试次数，恢复联网后自动继续。
-            note = '网络已断开，恢复后自动继续…';
-            showProgress();
-            while (!navigator.onLine && !stopped()) await sleep(1000);
-            note = '';
-            attempt = 0;
-            if (stopped()) throw new ApiError(0, '已取消', 'aborted');
-          }
-          if (hedge && copies[i].length >= MAX_COPIES) return;
-          const { copy, sending } = startCopy(i, 'worker');
-          try {
-            await sending;
-            if (!doneSet.has(i)) finishPart(i, copy);
-            return;
-          } catch (e) {
-            dropCopy(i, copy);
-            if (doneSet.has(i)) return;
-            if (copies[i].length && !stopped()) return; // 别的份还在传，交给它
-            const retryable = (e.status === 0 && e.code !== 'aborted') || e.status === 429 || e.status >= 500;
-            if (stopped() || !retryable || attempt >= 5) throw e;
-            const wait = Math.min(30, 2 ** attempt);
-            note = navigator.onLine ? `分片 ${i} 失败，${wait} 秒后重试…` : '网络已断开，恢复后自动继续…';
-            showProgress();
-            for (let t = 0; t < wait * 2 && !stopped() && navigator.onLine && !doneSet.has(i); t++) await sleep(500);
-            note = '';
-          }
-        }
-      } finally {
-        releasePartSlot();
-      }
-    };
-
-    // 走中转。连不上、繁忙或连续失败 → 暂停中转（60 秒；比 Worker 还慢 → 5 分钟），交给 Worker。
-    // 会话无效等 4xx → 整个文件失败（走 Worker 也会失败）。
-    const relayPart = async (i) => {
-      relay.active++;
-      let slow = false;
-      const { copy, sending } = startCopy(i, 'relay');
-      // 看门狗：只在两种情况放弃这一份并暂停中转——
-      //  1. 卡住：20 秒了几乎没发出数据（< 32 KB/s），说明到中转的线路不通或极差；
-      //  2. 有对照：同时有 Worker 分片在传，且中转明显比它们慢（单份不到一半、合计也更慢），说明是到中转这条路的问题。
-      // 只是本机上行带宽不够（大家都慢）不算：这时暂停中转改走 Worker 只会更慢。
-      let stalled = false;
-      const watchdog = setInterval(() => {
-        const now = Date.now();
-        const secs = (now - copy.sentAt) / 1000;
-        if (secs < 20 || copy.loaded >= copy.size) return;
-        const mine = copyRate(copy, now);
-        const live = [...liveCopies].filter((c) => now - c.sentAt >= 5000);
-        const workers = live.filter((c) => c.ch === 'worker').map((c) => copyRate(c, now)).sort((x, y) => x - y);
-        const relayTotal = live.filter((c) => c.ch === 'relay').reduce((n, c) => n + copyRate(c, now), 0);
-        const workerTotal = workers.reduce((n, r) => n + r, 0);
-        stalled = mine < 32 * 1024;
-        const worse = workers.length >= 2 && mine < workers[workers.length >> 1] * 0.5 && relayTotal < workerTotal;
-        if (stalled || worse) {
-          slow = true;
-          if (copy.xhr) copy.xhr.abort();
-        }
-      }, 2000);
-      try {
-        await sending.finally(() => clearInterval(watchdog));
-        relay.fails = 0;
-        relayOk();
-        if (!doneSet.has(i)) finishPart(i, copy);
-      } catch (e) {
-        dropCopy(i, copy);
-        if (doneSet.has(i)) return;            // 别的份先完成，这份被取消
-        if (slow && !stopped()) {
-          requeue(i);
-          pauseRelay(stalled ? 2 * 60e3 : 5 * 60e3, stalled ? '到高速通道的网络卡住了' : '到高速通道的网络比标准通道慢');
-          return;
-        }
-        if (stopped() || e.code === 'aborted') throw e;
-        if (e.status && e.status < 500 && e.status !== 429) throw e;
-        requeue(i);
-        if (e.code === 'relay_quota') {
-          pauseRelay(6 * 3600e3, '本月高速流量已用完');
-          if (!relay.quotaToast) { relay.quotaToast = true; toast('本月高速流量已用完，上传会继续进行，只是速度变慢', 'error', 7000); }
-          return;
-        }
-        if (e.code === 'relay_busy' || e.status === 429) { pauseRelay(60e3, '高速通道繁忙'); return; }
-        relay.fails = (relay.fails || 0) + 1;
-        if (e.status === 0 || e.status === 503 || e.status >= 520 || relay.fails >= 2) {
-          relay.fails = 0;
-          relayUnreachable(e.status === 0 || e.status >= 520 ? '高速通道连不上' : '高速通道出错');
-          return;
-        }
-        await sleep(1000);
-      } finally {
-        relay.active--;
-        relayWake();
-      }
-    };
-
-    const relayLoop = async () => {
-      // 中转暂停期间不退出：等暂停结束后，同一个文件剩下的分片会重新分给中转。
-      while (!stopped() && (queue.length || workerFirst.length || inFlight())) {
-        if (!relayUp(relayUrl) || !navigator.onLine) { await sleep(300); continue; }
-        if (relay.active >= RELAY_SLOTS) { await relayWait(); continue; }
-        if (queue.length) { await relayPart(queue.shift()); continue; }
-        const h = pickHedge('relay');
-        if (h) await relayPart(h); else await sleep(300);
-      }
-    };
-    // Worker（标准通道）：中转可用时，只接「比排队等中转更早传完」的分片（从队尾取），其余留给中转——
-    // 多个文件同时传、或接近传完时，中转很快就能消化掉剩下的，交给慢的 Worker 反而拖后腿。
-    // 先占到 Worker 名额再取分片：排队等名额时不占着分片，中转仍能取走。中转不可用时全部接手。
-    const workerFirst = [];
-    const workerWants = () => {
-      if (!queue.length) return false;
-      if (!relayUrl || !relayUp(relayUrl)) return true;
-      const size = partBytes(queue[queue.length - 1]);
-      // 本次还没测过 Worker 速度：先试传一片校准（太慢的话中转会补传这一片，不拖后腿）
-      if (!uploads.connCalibrated && !uploads.connProbing && Date.now() - (uploads.connProbeAt || 0) > 5 * 60e3 && queue.length >= 3 && size >= init.partSize / 2) return true;
-      const relaySecs = relayBacklogBytes() / (RELAY_SLOTS * relay.rate) + expectedSecs('relay', size);
-      return expectedSecs('worker', size) < relaySecs;
-    };
-    const workerLoop = async () => {
-      while (!stopped()) {
-        if (queue.length) {
-          if (!workerWants()) { await sleep(400); continue; }
-          await acquirePartSlot();
-          if (stopped() || !workerWants()) { releasePartSlot(); continue; }
-          const probe = !uploads.connCalibrated && !uploads.connProbing;
-          if (probe) { uploads.connProbing = true; uploads.connProbeAt = Date.now(); }
-          try {
-            await workerPart(relayUrl && relayUp(relayUrl) ? queue.pop() : queue.shift(), false, true);
-          } finally {
-            if (probe) uploads.connProbing = false;
-          }
-          continue;
-        }
-        if (!inFlight()) return;
-        const h = relayUrl ? pickHedge('worker') : 0;
-        if (h) await workerPart(h, true); else await sleep(500);
-      }
-    };
-    const myPending = { queue, partBytes };
-    pendingParts.add(myPending);
-
     try {
-      while (!stopped() && (queue.length || workerFirst.length || inFlight())) {
-        const pools = [];
-        if (relayUrl) for (let k = 0; k < RELAY_SLOTS; k++) pools.push(relayLoop());
-        for (let k = 0; k < PART_CONCURRENCY; k++) pools.push(workerLoop());
-        await Promise.all(pools);
-        // 兜底：没有在传、也不在队列里的未完成分片重新入队，保证不会漏片。
-        if (!stopped()) {
-          for (let i = 1; i <= total; i++) {
-            if (!doneSet.has(i) && !queue.includes(i) && !workerFirst.includes(i) && !copies[i].length) queue.push(i);
+      await scheduler.upload({
+        total, done: doneSet, bytes: partBytes, relay: relayUrl, signal,
+        async send(copy) {
+          const start = (copy.index - 1) * init.partSize;
+          copies.add(copy);
+          try {
+            await sendPart(copy, file.slice(start, start + copy.size), init.session, relayUrl, stats.traffic?.partHeader);
+          } finally {
+            copies.delete(copy);
           }
-        }
-      }
-      if (task.cancelled || task.paused) return;
+        },
+        commit(i, copy) {
+          if (copy.ch === 'relay') relayOk();
+          calibrate(copy);
+          doneSet.add(i);
+          doneParts++;
+          if (doneParts < total) {
+            rec.done.push(i);
+            resumeStore.put(task.fp, rec);
+          }
+          chan[copy.ch].parts++;
+          chan[copy.ch].bytes += copy.size;
+          if (doneParts < total) showProgress();
+        },
+        notify(i, seconds) {
+          note = `分片 ${i} 失败，${seconds} 秒后重试…`;
+          showProgress();
+          setTimeout(() => { note = ''; }, seconds * 1000);
+        },
+      });
+      signal.throwIfAborted();
     } catch (e) {
-      if (task.paused) return; // 暂停时中止的请求不算失败，已完成的分片留着续传
-      task.failed = true;
-      for (const x of task.xhrs) x.abort();
-      // 续用的会话已失效（过期、密钥轮换、权限变化）：丢弃记录，从头重传一次。
-      if (e.code === 'bad_upload_session' && doneSet.size && !task.restarted) {
-        clearInterval(ticker);
+      if (signal.aborted) return;
+      if (e.code === 'bad_upload_session' && resuming && !task.restarted) {
         resumeStore.del(task.fp);
-        Object.assign(task, { restarted: true, failed: false, xhrs: new Set() });
-        return runUpload(task);
+        if (!dir.cap) throw new Error('续传会话已过期，请进入原目录重新选择文件');
+        task.restarted = true;
+        return runUpload(task, signal);
       }
       throw e;
     } finally {
       clearInterval(ticker);
-      pendingParts.delete(myPending);
     }
     resumeStore.del(task.fp);
     // 记一条「上传完成」审计（最后一片可能经中转，服务器自己看不到）；失败不影响上传结果
     fetch('/api/upload/done', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json', 'X-Wopan-Request': '1' }, body: JSON.stringify({ session: init.session, relayParts: chan.relay.parts }) }).catch(() => {});
     listCache.clear(); // 上传不经过 api()，单独清缓存
     task.done = true;
+    uploads.batchDone = (uploads.batchDone || 0) + file.size;
     task.live = null;
+    if (task.group) {
+      groupTaskSettled(task);
+      return;
+    }
     task.bar.style.width = '100%';
-    const took = Math.max(0.5, (Date.now() - started) / 1000);
+    const took = Math.max(0.001, (Date.now() - started) / 1000);
     task.sub.textContent = `${formatSize(file.size)} → ${dir.name}`;
     task.pct.replaceChildren(doneCheck());
-    setTask(task, `已完成 · 用时 ${formatDuration(took)} · 平均 ${formatRate((file.size - resumedBytes) / took)}${chan.relay.parts ? ` · 高速 ${chan.relay.parts} 片 + 标准 ${chan.worker.parts} 片` : ''}`, 'done');
+    const duration = took < 1 ? '不到 1 秒' : `${formatDuration(took)} · 平均 ${formatRate((file.size - resumedBytes) / took)}`;
+    const path = [chan.relay.parts && `高速 ${chan.relay.parts} 片`, chan.worker.parts && `标准 ${chan.worker.parts} 片`].filter(Boolean);
+    setTask(task, ['已完成', duration, ...path].join(' · '), 'done');
     task.actions.replaceChildren(dismissBtn(task.el));
     if (view === 'files' && currentDir() && currentDir().id === dir.id) {
       clearTimeout(uploads.reloadTimer);
-      uploads.reloadTimer = setTimeout(() => load(state.page), 600);
+      uploads.reloadTimer = setTimeout(() => {
+        if (view === 'files' && currentDir()?.id === dir.id && !state.selected.size) load(state.page);
+      }, 600);
     }
-    if (chan.relay.parts) { clearTimeout(uploads.trafficTimer); uploads.trafficTimer = setTimeout(() => loadTraffic(true), 2000); }
+    refreshAfterUploads();
+  }
+
+  function refreshAfterUploads() {
+    clearTimeout(uploads.statsTimer);
+    uploads.statsTimer = setTimeout(() => {
+      if (!state.user) return;
+      if (view === 'home') renderHome(true);
+      else loadStats(true);
+    }, 1400);
   }
 
   const pickFiles = () => $('fileInput').click();
-  for (const id of ['uploadBtn', 'homeUploadBtn', 'qUpload', 'tabUpload']) $(id).onclick = pickFiles;
+  for (const id of ['uploadBtn', 'homeUploadBtn', 'tabUpload']) $(id).onclick = pickFiles;
   $('fileInput').onchange = () => { const files = $('fileInput').files; enqueueUploads(files); $('fileInput').value = ''; };
   $('folderInput').onchange = () => { enqueueFolderInput($('folderInput').files); $('folderInput').value = ''; };
   for (const id of ['folderUploadBtn', 'homeFolderBtn']) $(id).onclick = () => $('folderInput').click();
@@ -3024,7 +2833,11 @@
     $('uploadList').querySelectorAll('.up-item.done, .up-item.cancelled').forEach((el) => el.remove());
     updateSummary();
   };
-  $('qFiles').onclick = () => go('files');
+  $('openRoot').onclick = $('qFiles').onclick = () => {
+    state.stack = [state.root];
+    state.page = 0;
+    go('files');
+  };
   let dragDepth = 0;
   const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
   window.addEventListener('dragenter', (e) => {
@@ -3040,13 +2853,13 @@
     e.preventDefault();
     dragDepth = 0;
     $('dropHint').hidden = true;
-    if (!state.user || $('appView').hidden || modalStack.length) return;
+    if (!state.user || !can('write') || $('appView').hidden || modalStack.length) return;
     const entries = entriesOf(e.dataTransfer);
     if (entries && entries.some((en) => en.isDirectory)) enqueueDropped(entries);
     else enqueueUploads(e.dataTransfer.files);
   });
   document.addEventListener('paste', (e) => {
-    if (!state.user || $('appView').hidden || modalStack.length || !e.clipboardData) return;
+    if (!state.user || !can('write') || $('appView').hidden || modalStack.length || !e.clipboardData) return;
     const files = Array.from(e.clipboardData.files || []);
     if (files.length) { e.preventDefault(); enqueueUploads(files); }
   });
@@ -3091,7 +2904,14 @@
     });
   }
 
-  $('storageReload').onclick = () => { loadStats(true); toast('已刷新'); };
+  $('storageReload').onclick = async () => {
+    $('storageReload').disabled = true;
+    const results = await loadStats(true);
+    $('storageReload').disabled = false;
+    if (!state.user) return;
+    if (results.every(Boolean)) toast('容量和流量已刷新');
+    else toast('部分数据刷新失败，请稍后重试', 'error');
+  };
 
   // 复制文本；剪贴板不可用（如异步取完链接后失去用户手势）时弹出文本框让用户手动复制
   async function copyText(text, title = '复制') {
@@ -3252,12 +3072,14 @@
   let adminTab = 'users';
   function openAdmin() {
     if (!can('admin')) return go('home');
+    clearInterval(uploadsTimer);
     const tabs = $('adminTabs');
     tabs.replaceChildren(...ADMIN_TABS.map(([key, label, ico]) => h('button', {
       class: key === adminTab ? 'active' : '', type: 'button',
       onclick: () => { adminTab = key; openAdmin(); },
     }, icon(ico), label)));
-    const panel = $('adminPanel');
+    const panel = h('div', { class: 'admin-panel' });
+    $('adminPanel').replaceChildren(panel);
     const def = ADMIN_TABS.find((t) => t[0] === adminTab) || ADMIN_TABS[0];
     panel.replaceChildren(h('div', { class: 'panel-card' }, h('div', { class: 'loading-rows' }, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }))));
     def[3](panel).catch((e) => panel.replaceChildren(panelCard('加载失败', '', null, h('div', { class: 'panel-body error-text', text: e.message }))));
@@ -3446,7 +3268,7 @@
       ['本机状态', Date.now() < relay.downUntil ? `${relay.reason || '暂停'}，${formatDuration((relay.downUntil - Date.now()) / 1000)}后重试` : '正常'],
     ];
     const resume = h('button', { class: 'small', disabled: Date.now() >= relay.downUntil }, icon('refresh'), '立即恢复本机高速通道');
-    resume.onclick = () => { relay.downUntil = 0; relay.level = 0; relay.reason = ''; saveRelayDown(); toast('本机将重新尝试高速通道'); fastTab(panel).catch(fail); renderTraffic(); };
+    resume.onclick = () => { relay.downUntil = 0; relay.level = 0; relay.reason = ''; saveRelayDown(); scheduler.wake(); toast('本机将重新尝试高速通道'); fastTab(panel).catch(fail); renderTraffic(); };
     panel.replaceChildren(
       panelCard('高速通道', '上传中转服务器的月流量', [iconBtn('refresh', '刷新', () => fastTab(panel).catch(fail), 'small')],
         h('div', { class: 'panel-body' }, h('dl', { class: 'kv' }, ...rows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', null, v)]))),
@@ -3522,7 +3344,7 @@
       try { render(await api('GET', '/api/admin/uploads')); } catch (e) { body.replaceChildren(h('div', { class: 'panel-body error-text', text: e.message })); }
     };
     await refresh();
-    uploadsTimer = setInterval(refresh, 3000);
+    if (view === 'admin' && body.isConnected) uploadsTimer = setInterval(refresh, 3000);
   }
 
   async function linksTab(panel) {

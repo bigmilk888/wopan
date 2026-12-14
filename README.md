@@ -6,7 +6,10 @@
 ## 架构
 
 ```
-浏览器 ──HttpOnly Cookie──▶ Worker（无状态，可水平扩展）
+浏览器 ──签名上传会话──▶ 高速中转（可选）──▶ 联通云盘
+   │                        │
+   │                        └──▶ Worker /api/relay/prepare（换取上传参数）
+   └──HttpOnly Cookie──▶ Worker（无状态，可水平扩展）
                               │  每个文件/文件夹附带 HMAC 访问凭证（cap）
                               │  上传会话、外链、打包链接均为签名令牌
                               ├──▶ ControlPlane Durable Object（SQLite，强一致）
@@ -21,7 +24,9 @@
 | `src/control/` | `ControlPlane` Durable Object 及 Worker 侧带缓存的访问封装 |
 | `src/routes/` | API 路由：认证、文件、传输（上传/下载/外链/打包）、分享、管理 |
 | `public/` | 前端（纯 DOM API，无 innerHTML）、`_headers`（CSP 等安全头） |
-| `test/` | mock 沃盘上游 + 安全/并发测试 |
+| `public/upload/` | 浏览器端分片调度、同目录会话合并、分片发送和回执校验 |
+| `relay/` | 高速通道的独立 Node.js 中转服务，负责并发、限速和流量核算 |
+| `test/` | 模拟沃盘上游、集成测试、调度单测和浏览器回归测试 |
 
 ## 角色与权限
 
@@ -69,14 +74,23 @@ npm run dev:mock   # 终端 2：Worker 指向 mock，http://127.0.0.1:8790
 
 ```bash
 npm run typecheck
-npm test          # 启动真实 workerd + Durable Object + mock 上游，运行安全/并发测试
+npm test          # 启动真实 workerd + Durable Object + mock 上游，测试 API、中转和分片调度
+npm run test:browser   # 需已安装 Chrome。使用本地模拟服务，截图保存在 test-results/
 ```
 
 测试覆盖：未登录访问全部接口、用户名枚举、按账号冻结（不按 IP）、管理员解冻、修改 `ADMIN_PASSWORD` 解冻引导管理员、初始密码只显示一次且登录后必须修改、会话篡改/伪造/过期、退出登录吊销当前会话、退出所有设备、CSRF/CORS、角色权限、cap 伪造/跨用户复用/篡改 id 和 fid、受限文件夹与根目录限定、复制/移动不能把受限内容带出、移入受限目录后旧凭证失效、ACL 变更后凭证失效、上传会话篡改/跨用户/分片大小、文件名注入、HTML/SVG 预览 XSS、上游响应头泄露、Range 透传、外链签名/默认 30 天有效期/过期/吊销、SSRF、请求体限制、令牌不外泄、手机号打码、审计日志，以及多人并发下令牌只刷新一次、并发上传数据完整、并发下载。
 
-## 上传中转（可选）
+## 双通道上传
 
-上传可以同时走 Worker 和一台自建中转服务器（到联通线路更快、可限速），下载等其余功能不变。见 [relay/README.md](relay/README.md)。
+标准通道由 Cloudflare Worker 流式转发。配置高速中转后，浏览器根据未发送的字节量和两条线路的历史速度分配任务。上传进度和剩余时间包含估算值，只有全部分片收到有效回执后才显示完成。首页高速通道开关只影响当前浏览器。
+
+- `src/routes/upload-init.ts` 统一签发单个和批量上传会话。同一批次只检查一次目标目录，每个文件分别校验、签名，按输入顺序返回结果。
+- `public/upload/transport.js` 在 10 毫秒内合并同目录的小文件初始化请求。大于 8 MiB 的文件直接申请单独会话。文件内容始终按各自的会话发送。
+- `public/upload/scheduler.js` 在同一标签页内轮流调度各文件，分片完成即释放名额。高速通道最多同时传 6 片，标准通道最多 8 片。仅使用标准通道时上限为 12 片。中转忙、超时或流量耗尽时自动切换到标准通道。
+- 暂停会取消在途请求，已确认的分片保留。刷新页面后须重新选择原文件或文件夹才能续传。浏览器记录保留 23 小时，签名会话有效期为 24 小时。
+- `npm run test:browser` 使用内存云盘，默认模拟中转总带宽 40 Mbit/s 和标准通道每连接 1 MiB/s。它验证批量小文件、32 MiB 和 96 MiB 上传、内容一致性、暂停续传、文件夹、断网和中转离线回退。耗时用于比较本地版本，实际速率取决于客户端上行、中转带宽和云盘线路。
+
+高速服务器部署和协议兼容性见 [中转说明](relay/README.md)。
 
 ## 部署到 Cloudflare
 
@@ -114,6 +128,8 @@ npm run deploy                            # 先 typecheck + 测试，再 wrangle
 | POST | `/api/mkdir` · `/api/rename` · `/api/delete` · `/api/move` · `/api/copy` | write | 文件管理 |
 | POST | `/api/mkdir` + `ensure: true` | write | 上传文件夹用：已有同名文件夹就复用，没有才新建，返回文件夹引用（含 cap） |
 | POST | `/api/upload/init` → `/api/upload/part?part=N` | write | 分片上传（请求头 `X-Upload-Session`，请求体为分片字节） |
+| POST | `/api/upload/init-batch` | write | `{ dir, files: [{ fileName, fileSize, contentType? }] }`，每次 1–16 个。返回 `results`，每项为单文件初始化结果或 `{status, code, error}` |
+| POST | `/api/upload/done` | write | 上传完成后记录审计，参数为 `{ session, relayParts }` |
 | PUT | `/api/upload?id&fid&cap&name` | write | 流式上传（需要 Content-Length） |
 | GET | `/api/file/view` · `/api/file/download[?mode=proxy]` | read | 沙箱预览 · 302 直链/代理下载 |
 | POST | `/api/pack` → GET `/api/pack/download?t=` | read | 打包 zip |
@@ -131,4 +147,4 @@ npm run deploy                            # 先 typecheck + 测试，再 wrangle
 - 复制或移动是否跨越受限目录，取决于本服务在列目录时记下的父子关系。部署后请从根目录打开每个受限文件夹一次；在层级尚未被记录时，复制文件夹会被拒绝。在联通云盘官方客户端里直接移动文件不会经过本服务，对应的 cap 不会因此失效。
 - 免费计划的 Worker 单次请求 CPU 上限为 10ms。密码哈希在 Durable Object 中进行；如果登录时遇到 CPU 超限，可以调低 `PBKDF2_ITERATIONS`（最低 1 万）。
 - 单个分片 8MB，受 Workers 请求体上限（免费/专业计划 100MB）约束，与文件总大小无关。
-- 上传速度：Worker 到联通上传服务器每条连接约 0.3 MB/s（跨境链路）。前端单文件最多 8 个分片并行（全局合计 8 个）；分片由 Worker 流式转发，每片 CPU 约 3–5ms。
+- 文件页的名称筛选和排序只作用于当前页。首页最多展示根目录第一页中的 12 个文件夹和 6 个文件。
